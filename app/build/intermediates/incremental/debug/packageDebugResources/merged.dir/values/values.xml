@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="iris_background">#FCF2EC</color>
+    <string name="back_to_camera">Back to camera</string>
+    <string name="remove_card">Remove</string>
+</resources>

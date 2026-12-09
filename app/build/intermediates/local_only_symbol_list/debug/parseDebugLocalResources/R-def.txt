@@ -1,0 +1,7 @@
+R_DEF: Internal format may change without notice
+local
+color iris_background
+drawable iris_foreground
+mipmap ic_launcher
+string back_to_camera
+string remove_card
