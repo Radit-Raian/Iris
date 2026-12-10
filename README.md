@@ -4,83 +4,94 @@
 
 ---
 
-## A little about IRIS
+## A Little About IRIS
 
-An iris is both a flower and the colored part of the eye. The flower is often associated with hope, wisdom, and discovery; the eye's iris helps regulate how much light reaches the retina. Together, they suggest two ideas at the heart of this project: **beauty and vision**.
+There is something extraordinary about an iris. It is a flower admired for its elegance, delicate petals, and beautiful colors. Found in gardens and across the wild, the iris has long been associated with wisdom, hope, and the beauty of discovery. It is a reminder that even the simplest things in nature can hold remarkable beauty when we take a moment to appreciate them. But iris is also something much closer to us. It is the part of the human eye that gives it color and regulates the light entering our vision. Through it, we experience the world in all its colors, shapes, and details. It is a small yet remarkable part of something we often take for granted: the ability to see.
 
-IRIS began with a question: what if looking at the world could be a way to learn about it? An unfamiliar object might invite a question. An everyday place might hold a story. A little curiosity can turn an ordinary moment into an opportunity to discover something new.
+Two meanings, one connection: **beauty and vision.**
 
-**IRIS brings digital information into the camera view, connecting what you learn with the things around you.** It is an Android augmented-reality project that uses the phone's camera, on-device machine learning, and ARCore to make exploration visual and interactive.
+Inspired by these two interpretations, IRIS was born from a simple thought: what if seeing the world could mean more than simply looking at it? What if the things we encounter every day could tell us their stories? What if an unfamiliar object could become an opportunity to learn, an ordinary surrounding could become a place of exploration, and curiosity could become the beginning of something extraordinary?
 
-Instead of looking away from your surroundings to search, you can discover supported objects, place information cards in the scene, and follow a question while the real world stays in view.
+We live in a world overflowing with information, yet so much of it remains hidden in plain sight. We pass countless objects, places, and little details without knowing their stories, their purposes, or the fascinating ideas behind them. Sometimes, all it takes is a different perspective to turn something ordinary into something worth exploring.
 
-**Because seeing is only the beginning of understanding.**
+**IRIS is an attempt to bring that perspective closer.**
 
-## What you can do
+It is an AI-powered augmented reality assistant that connects digital intelligence with the physical world around you. Through the lens of your phone, IRIS allows you to discover objects, explore information, interact with your surroundings, and turn everyday moments into opportunities for learning. Instead of looking away from the world to search for information, IRIS brings information into the world you are already looking at. It transforms your camera into a window for discovery, where objects become interactive experiences and curiosity has somewhere to go. And perhaps that is what makes the name so meaningful. Like the flower, IRIS represents the beauty of discovery. Like the eye, it represents the ability to see beyond what is immediately visible.
 
-### 🔍 Discover supported objects
+**Because sometimes, seeing is only the beginning of understanding.**
 
-Point the camera at an object and IRIS can identify supported classes using its on-device vision models. Recognition depends on the object, lighting, distance, and camera view; IRIS will not recognize every object.
+---
 
-### 🪟 Explore in augmented reality
+## ✨ What Can You Do With IRIS?
 
-Tap a recognized object to place an information card at a point in the scene. Cards use ARCore world anchors, so they stay at their placed physical locations as you move the phone. Explore an object, ask a follow-up, or dismiss a card with the supported touch and hand gestures.
+IRIS is designed to make exploring the world feel natural, visual, and interactive. Here are some of the things you can experience.
 
-### 💾 Keep your discoveries
+### 🔍 1. Discover the World Around You
 
-Save cards to your personal library, search saved cards, and revisit them on the AR card wall.
+Point your camera at the things around you and let IRIS help you discover what they are. From everyday household objects to unfamiliar items, explore your surroundings through AI-powered object recognition.
 
-### 📖 Read text and equations
+Every object has a story. IRIS helps you start uncovering it.
 
-In Text mode, point the camera at printed text or a common equation. IRIS uses on-device text recognition to identify lines you can tap to hear, with a built-in guide for supported formulas.
+### 🪟 2. Explore Interactive Information Cards
 
-### 🎙️ Talk with Iri
+Discover something interesting? Explore it through an interactive information card that brings descriptions, visual details, and useful knowledge directly into your camera experience.
 
-Iri is IRIS's voice companion. Ask questions, use supported voice commands to manage cards and topics, or ask about something in view. Iri speaks with Android text-to-speech and listens through Android's speech-recognition service. Available recognition features can vary by device and installed speech services.
+Rather than switching between applications or searching through endless pages, you can explore information while keeping your surroundings in view.
 
-Iri can remember details you explicitly share, such as “I like astronomy,” and recent voice questions. This memory stays in the app's private storage on your device; it is not used to train a model. You can ask what Iri remembers or tell Iri to forget it.
+### 🌍 3. Turn Your Surroundings Into a Learning Space
 
-### 📍 Find nearby places
+Your environment can be more than just the place you happen to be. It can become a space for exploration.
 
-Ask for nearby categories such as restaurants, cafés, parks, pharmacies, or hospitals. Place results appear as expandable cards inside IRIS. Place data comes from OpenStreetMap; travel suggestions can also include current weather information.
+Look at something unfamiliar, discover its purpose, learn about its characteristics, and follow your curiosity wherever it leads. IRIS aims to make learning a more immediate experience by connecting information with the real objects around you.
 
-## How IRIS gets information
+### 💾 4. Save Your Discoveries
 
-Object detection and text recognition run on the device. For additional facts, IRIS can look up summaries from Wikipedia when online. Nearby-place searches use OpenStreetMap data, and travel suggestions may request weather from Open-Meteo. These lookups need an internet connection and can be unavailable or delayed.
+Some discoveries deserve another look.
 
-IRIS is an evolving assistant, not a general-purpose large language model. Its answers come from built-in facts, saved cards, and the online sources described above.
+Save interesting objects and their information as cards in your personal collection. Revisit previous discoveries, explore saved information, and gradually build your own library of things you've encountered.
 
-## Privacy notes
+### 🎙️ 5. Meet Iri — Your Personal AI Companion
 
-- Camera frames are used by the on-device vision pipeline to recognize objects and text.
-- Voice input uses Android's speech-recognition service; the service's handling of audio depends on the device and provider.
-- Personal details and recent questions that Iri remembers are stored locally in the app.
-- Online lookups send the relevant search text or location to the service needed to answer the request.
+At the heart of IRIS is Iri, your voice-enabled AI assistant.
 
-## The philosophy behind IRIS
+Iri makes interacting with IRIS feel more conversational. Ask questions, request information, explore your surroundings, and get assistance through voice interaction. Whether you want to know more about something you've discovered or simply need a little help, Iri is there to make the experience more natural.
 
-Technology should not always demand our attention. Sometimes, it should help us pay more attention to the world around us. IRIS explores how augmented reality and machine learning can make information easier to reach while keeping the physical world at the center of the experience.
+### 👁️ 6. Experience Augmented Reality
 
-There is still so much to explore, understand, and appreciate in the ordinary. IRIS is one way to look closer.
+IRIS brings digital information closer to the physical world through augmented reality.
 
-## The journey ahead
+The vision is to move beyond conventional information displayed on a flat screen and create experiences in which digital content becomes part of your surroundings. Discover, interact, and explore through a camera experience that connects the digital and physical worlds.
 
-IRIS is an evolving project. Its long-term vision is a more intelligent, spatial, and context-aware companion that connects useful information with the physical things around us. Every improvement is a step toward making that interaction feel more natural.
+---
 
-## Build
+## 🌱 The Philosophy Behind IRIS
 
-IRIS is an Android app built with Kotlin, ARCore, ML Kit, and MediaPipe. The checked-in Gradle wrapper uses Gradle 8.9; Android Gradle Plugin 8.7.3 and Kotlin 2.0.21 are configured by the project. Java 17 or newer is required.
+Technology should not always demand our attention. Sometimes, it should help us pay more attention to the world around us. We believe that artificial intelligence and augmented reality can become more than technological demonstrations. They can become tools that encourage curiosity, make information more accessible, and help people understand the world in new ways.
 
-```bash
-./gradlew assembleDebug
-```
+IRIS is an exploration of that possibility. It is built around the idea that the world itself should remain at the centre of the experience. Technology simply provides another way to discover what is already there. There is still so much to explore, so much to understand, and so much beauty hidden in the ordinary.
 
-The build produces architecture-specific debug APKs in `app/build/outputs/apk/debug/`. ARCore must be supported and installed on the Android device. The app requests camera and microphone access, and requests location access when you ask for nearby places.
+And this is only the beginning.
 
-## A different perspective
+---
 
-An iris flower reminds us to appreciate the beauty around us. The iris of the eye reminds us of the extraordinary ability to see. IRIS brings these ideas together in an attempt to make every glance an opportunity for discovery.
+## 🚀 The Journey Ahead
+
+IRIS is an evolving project, and its vision extends beyond object recognition and information cards.
+
+The long-term goal is to create a more intelligent, spatial, and context-aware companion that understands the environment, connects information with physical objects, and makes interacting with the world feel increasingly natural. Every improvement brings us a little closer to that vision.
+
+---
+
+## 🌸 A Different Perspective
+
+An iris flower reminds us to appreciate the beauty around us.
+
+The iris of the eye reminds us of the extraordinary ability to see.
+
+IRIS brings these ideas together in an attempt to make every glance an opportunity for discovery.
 
 **Look closer. Stay curious. See differently.**
 
 ### IRIS — Where curiosity meets reality. 👁️
+
+---
