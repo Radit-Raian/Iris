@@ -19,3 +19,7 @@ Thumbs.db
 
 # Temporary backups
 *.backup_*
+
+# IDE and Gradle cache
+.gradle/
+.idea/
