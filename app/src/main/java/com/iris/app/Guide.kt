@@ -2,21 +2,16 @@ package com.iris.app
 
 import android.annotation.SuppressLint
 import android.app.Activity
-import android.app.Dialog
 import android.content.Context
-import android.content.Intent
-import android.graphics.Color
-import android.graphics.Typeface
+import android.graphics.Bitmap
 import android.location.Geocoder
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
-import android.net.Uri
+import android.util.Log
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.view.Gravity
-import android.widget.*
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -26,13 +21,86 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
 
+data class NearbyPlace(
+    val name: String,
+    val latitude: Double,
+    val longitude: Double,
+    val metres: Float,
+    val imageUrl: String? = null
+)
+data class NearbySearchResult(
+    val latitude: Double,
+    val longitude: Double,
+    val places: List<NearbyPlace>,
+    val radiusMeters: Int = 1000
+)
+
+/**
+ * Parses a distance the user names for a wider place search — "5 kilometres",
+ * "2.5 km", "two point five kilometres", "500 metres" — instead of offering a
+ * fixed set of options. Pure Kotlin/JVM so it can be verified directly.
+ * A bare number (only accepted when [allowBare], i.e. Iri just asked "how far?")
+ * is read as kilometres below 100 and metres above, matching how people answer.
+ * Returns metres, or null when no distance was spoken.
+ */
+object DistanceParser {
+    private val wordNumbers = mapOf(
+        "zero" to 0, "one" to 1, "two" to 2, "three" to 3, "four" to 4, "five" to 5,
+        "six" to 6, "seven" to 7, "eight" to 8, "nine" to 9, "ten" to 10,
+        "eleven" to 11, "twelve" to 12, "thirteen" to 13, "fourteen" to 14,
+        "fifteen" to 15, "sixteen" to 16, "seventeen" to 17, "eighteen" to 18,
+        "nineteen" to 19, "twenty" to 20, "thirty" to 30, "forty" to 40, "fifty" to 50
+    )
+    private val wordsByLength = wordNumbers.keys.sortedByDescending { it.length }.joinToString("|")
+    private val digitWords = wordNumbers.filterValues { it <= 9 }.keys.sortedByDescending { it.length }.joinToString("|")
+    private val unit = "(km|kilometres?|kilometers?|metres?|meters?|m)"
+
+    fun parse(raw: String, allowBare: Boolean): Int? {
+        val text = raw.lowercase().replace('-', ' ').replace(",", "")
+        fun toMetres(value: Double, unitText: String): Int? {
+            if (value <= 0.0) return null
+            val metres = if (unitText.startsWith("k")) value * 1000.0 else value
+            return Math.round(metres).toInt()
+        }
+        // "2.5 kilometres" / "500 metres"
+        Regex("\\b(\\d+(?:\\.\\d+)?)\\s*$unit\\b").find(text)?.let { m ->
+            return toMetres(m.groupValues[1].toDouble(), m.groupValues[2])
+        }
+        // "two point five kilometres"
+        Regex("\\b($wordsByLength)\\s+point\\s+($digitWords)\\s*$unit\\b").find(text)?.let { m ->
+            val whole = wordNumbers[m.groupValues[1]] ?: return@let
+            val fraction = wordNumbers[m.groupValues[2]] ?: return@let
+            return toMetres(whole + fraction / 10.0, m.groupValues[3])
+        }
+        // "five kilometres" / "ten km"
+        Regex("\\b($wordsByLength)\\s*$unit\\b").find(text)?.let { m ->
+            val value = wordNumbers[m.groupValues[1]] ?: return@let
+            return toMetres(value.toDouble(), m.groupValues[2])
+        }
+        if (!allowBare) return null
+        // Bare answer to "how far should I search?": "5" = 5 km, "500" = 500 m.
+        Regex("\\b(\\d+(?:\\.\\d+)?)\\b").find(text)?.let { m ->
+            val value = m.groupValues[1].toDouble()
+            return if (value >= 100.0) toMetres(value, "m") else toMetres(value, "km")
+        }
+        Regex("\\b($wordsByLength)\\b").find(text)?.let { m ->
+            val value = wordNumbers[m.groupValues[1]] ?: return null
+            return toMetres(value.toDouble(), "km")
+        }
+        return null
+    }
+}
+
 /** Iri's personality, the clock, and real places around the user. */
 class Guide(private val activity: Activity,
             private val say: (String) -> Unit,
-            private val withLocation: (() -> Unit) -> Unit) {
+            private val withLocation: (() -> Unit) -> Unit,
+            private val onPlacesFound: (NearbySearchResult) -> Unit = {},
+            private val onPlacesSearchStarted: () -> Unit = {},
+            private val onExplorePrompt: () -> Unit = {},
+            private val onExplorePromptDismissed: () -> Unit = {}) {
 
-    private class Kind(val words: String, val label: String, val filters: List<String>)
-    private class Place(val name: String, val lat: Double, val lon: Double, val metres: Float)
+    private class Kind(val words: String, val label: String, val filters: List<String>, val photonTags: List<String>)
 
     private val net = Executors.newSingleThreadExecutor()
     @Volatile private var closed = false
@@ -40,24 +108,115 @@ class Guide(private val activity: Activity,
     private var locationManager: LocationManager? = null
     private var locationListener: LocationListener? = null
     private var locationTimeout: Runnable? = null
+    private var awaitingPlaceKind = false
+    private class WiderSearch(
+        val label: String, val filters: List<String>, val travel: Boolean,
+        val photonTags: List<String>, val radiusMeters: Int, val hasResults: Boolean
+    )
+    private var widerSearch: WiderSearch? = null
+    private var awaitingWiderDistance = false
+    // Widest radius Iri will search on a wider-search follow-up.
+    private val maxWiderMeters = 25_000
     private val kinds = listOf(
-        Kind("hotels?|hostels?|guest ?house", "hotels", listOf("[tourism~\"^(hotel|hostel|guest_house)$\"]")),
-        Kind("restaurants?|food|eat|lunch|dinner", "restaurants", listOf("[amenity~\"^(restaurant|fast_food)$\"]")),
-        Kind("cafes?|coffee|tea", "cafes", listOf("[amenity=cafe]")),
-        Kind("hospitals?|clinics?|doctors?", "hospitals", listOf("[amenity~\"^(hospital|clinic)$\"]")),
-        Kind("pharmacy|pharmacies|medicine", "pharmacies", listOf("[amenity=pharmacy]")),
-        Kind("atms?|banks?", "banks and ATMs", listOf("[amenity~\"^(atm|bank)$\"]")),
-        Kind("mosques?|masjid", "mosques", listOf("[amenity=place_of_worship][religion=muslim]")),
-        Kind("parks?", "parks", listOf("[leisure=park]")),
-        Kind("museums?", "museums", listOf("[tourism=museum]")),
-        Kind("police", "police stations", listOf("[amenity=police]")),
-        Kind("shops?|market|supermarket", "shops", listOf("[shop~\"^(supermarket|convenience|mall)$\"]"))
+        Kind("hotels?|hostels?|guest ?house", "hotels", listOf("[tourism~\"^(hotel|hostel|guest_house)$\"]"), listOf("tourism:hotel", "tourism:hostel", "tourism:guest_house")),
+        Kind("restaurants?|food|eat|lunch|dinner", "restaurants", listOf("[amenity=restaurant]", "[amenity=fast_food]"), listOf("amenity:restaurant", "amenity:fast_food")),
+        Kind("cafes?|coffee|tea", "cafes", listOf("[amenity=cafe]"), listOf("amenity:cafe")),
+        Kind("hospitals?|clinics?|doctors?|medical|healthcare", "hospitals", listOf("[amenity=hospital]", "[amenity=clinic]", "[healthcare=hospital]", "[healthcare=clinic]"), listOf("amenity:hospital", "amenity:clinic", "healthcare:hospital", "healthcare:clinic")),
+        Kind("pharmacy|pharmacies|medicine|chemist", "pharmacies", listOf("[amenity=pharmacy]", "[shop=chemist]"), listOf("amenity:pharmacy", "shop:chemist")),
+        Kind("atms?|banks?", "banks and ATMs", listOf("[amenity=atm]", "[amenity=bank]"), listOf("amenity:atm", "amenity:bank")),
+        Kind("mosques?|masjid", "mosques", listOf("[amenity=place_of_worship][religion=muslim]"), listOf("amenity:place_of_worship")),
+        Kind("parks?", "parks", listOf("[leisure=park]"), listOf("leisure:park")),
+        Kind("museums?", "museums", listOf("[tourism=museum]"), listOf("tourism:museum")),
+        Kind("schools?", "schools", listOf("[amenity=school]", "[education=school]"), listOf("amenity:school", "education:school")),
+        Kind("colleges?", "colleges", listOf("[amenity=college]", "[education=college]"), listOf("amenity:college", "education:college")),
+        Kind("universit(?:y|ies)|unis?", "universities", listOf("[amenity=university]", "[education=university]"), listOf("amenity:university", "education:university")),
+        Kind("tourist spots?|tourist attractions?|attractions?|sightseeing|viewpoints?", "tourist spots", listOf("[tourism=attraction]", "[tourism=viewpoint]", "[tourism=gallery]", "[historic=monument]", "[historic=castle]", "[tourism=zoo]", "[tourism=theme_park]"), listOf("tourism:attraction", "tourism:viewpoint", "tourism:gallery", "historic:monument", "historic:castle", "tourism:zoo", "tourism:theme_park")),
+        Kind("police", "police stations", listOf("[amenity=police]"), listOf("amenity:police")),
+        Kind("super ?shops?|supermarkets?|grocer(?:y|ies)|shops?|market|mall", "shops", listOf("[shop]"), listOf("shop:supermarket", "shop:convenience", "shop:department_store", "shop:mall", "shop:grocery", "shop:general"))
     )
 
     /** True if this was a question for the guide. [q] is lower case. */
     fun handle(q: String): Boolean {
         fun has(pattern: String) = Regex("\\b($pattern)\\b").containsMatchIn(q)
         if (has("cards?")) return false
+
+        // Wider-search follow-up: Iri never names preset distances — the user says
+        // how far to search ("5 kilometres", "500 metres", "yes, 2.5 km", or just
+        // "yes" and then a distance). This also fires after a search that found
+        // nothing (e.g. tourist spots within 1 km), not only after a successful one.
+        widerSearch?.let { request ->
+            val accepted = has("yes|yeah|yep|sure|okay|ok|go ahead|search farther|search further|search wider|wider area|farther|further")
+            val parsed = DistanceParser.parse(q, awaitingWiderDistance || accepted)
+            if (parsed != null) {
+                if (parsed <= request.radiusMeters) {
+                    awaitingWiderDistance = true
+                    say("That's not wider than the ${radiusText(request.radiusMeters)} I've already searched. How far should I search?")
+                    return true
+                }
+                widerSearch = null
+                awaitingWiderDistance = false
+                withLocation {
+                    search(request.label, request.filters,
+                        parsed.coerceAtMost(maxWiderMeters), request.travel, request.photonTags)
+                }
+                return true
+            }
+            val wantsNewKind = kinds.any { has(it.words) } &&
+                has("near|nearest|nearby|closest|around|find|where|explore|show")
+            if (!wantsNewKind) {
+                if (has("no|nope|no thanks|not now|not right now|never mind|that's enough|that is enough|stay here")) {
+                    widerSearch = null
+                    awaitingWiderDistance = false
+                    if (request.hasResults) {
+                        say("Okay. We'll keep this search area.")
+                    } else {
+                        awaitingPlaceKind = true
+                        onExplorePrompt()
+                        say("Okay. What else would you like to explore? Restaurants, cafes, shops, hospitals, schools, colleges, universities, parks, and tourist spots all work.")
+                    }
+                    return true
+                }
+                if (accepted) {
+                    awaitingWiderDistance = true
+                    say("How far should I search?")
+                    return true
+                }
+                if (awaitingWiderDistance) {
+                    say("How far should I search? Tell me a distance in kilometres or metres, or say no.")
+                    return true
+                }
+            }
+            // A different request entirely: drop the stale wider offer and let the
+            // normal handling below deal with this utterance.
+            widerSearch = null
+            awaitingWiderDistance = false
+        }
+
+        if (awaitingPlaceKind) {
+            if (has("cancel|never mind|nevermind|go back|stop")) {
+                cancelPlacePrompt()
+                say("Okay. We can explore places whenever you're ready.")
+                return true
+            }
+            val requestedKind = kinds.firstOrNull { has(it.words) }
+            if (requestedKind != null) {
+                awaitingPlaceKind = false
+                withLocation { search(requestedKind.label, requestedKind.filters, 1000, false, requestedKind.photonTags) }
+                return true
+            }
+            if (has("okay|ok|sure|anything|whatever|i don't know|i do not know|no|cancel")) {
+                say("What would you like to explore? Try restaurants, shops, hospitals, schools, universities, or parks.")
+                return true
+            }
+            val category = q.trim().removePrefix("iri").trim().take(48)
+            val safe = category.replace(Regex("[^\\p{L}\\p{N} '-]"), " ").trim()
+            if (safe.isNotBlank()) {
+                awaitingPlaceKind = false
+                val nameFilter = safe.replace("\"", "")
+                withLocation { search(safe, listOf("[name~\"$nameFilter\",i]"), 1000, false) }
+            } else say("What would you like to explore? Try restaurants, shops, hospitals, schools, or parks.")
+            return true
+        }
         val reply = when {
             has("who are you|your name|what are you|introduce yourself") ->
                 "I'm Iri, the voice of IRIS. I'm named after the iris, the flower and the part of your eye. " +
@@ -81,23 +240,70 @@ class Guide(private val activity: Activity,
         }
         if (reply != null) { say(reply); return true }
 
+        if (Regex("\\b(i want to explore|i would like to explore|i'd like to explore|let me explore|lets? explore|can we explore|explore|show me|find|discover)\\b.*\\b(places|somewhere|some places|nearby places)\\b|\\bexplore some places\\b")
+                .containsMatchIn(q)) {
+            awaitingPlaceKind = true
+            onExplorePrompt()
+            say("What would you like to explore? Restaurants, cafes, shops, hospitals, schools, colleges, universities, parks, and tourist spots all work.")
+            return true
+        }
+
         if (has("where am i|my location")) { withLocation { whereAmI() }; return true }
 
         val kind = kinds.firstOrNull { has(it.words) }
         if (kind != null && has("near|nearest|nearby|closest|around|find|where")) {
-            withLocation { search(kind.label, kind.filters, 3000, kind.label, false) }
+            withLocation { search(kind.label, kind.filters, 1000, false, kind.photonTags) }
             return true
+        }
+        if (has("near|nearest|nearby|closest|around")) {
+            val category = q.replace(Regex("\\b(find|show|me|near|nearest|nearby|closest|around|the|any|are|is|there|place|places|my)\\b"), " ")
+                .replace(Regex("\\s+"), " ").trim()
+            if (category.isNotBlank()) { searchNearby(category); return true }
         }
         if (has("travel|visit|trip|where can i go|where should i go|places to go|sightseeing")) {
             withLocation {
                 search("places to visit", listOf(
                     "[tourism~\"^(attraction|museum|viewpoint|zoo|theme_park|gallery)$\"]",
                     "[leisure=park][name]", "[historic~\"^(monument|fort|castle|palace|ruins)$\"]"),
-                    12000, "tourist attractions", true)
+                    12000, true)
             }
             return true
         }
         return false
+    }
+
+    /** Nearby search entry used by Explore; known categories use typed OSM tags. */
+    fun beginExplorePrompt() {
+        widerSearch = null
+        awaitingWiderDistance = false
+        awaitingPlaceKind = true
+        onExplorePrompt()
+        say("What would you like to explore? Restaurants, cafes, shops, hospitals, schools, colleges, universities, parks, and tourist spots all work.")
+    }
+
+    fun searchNearby(query: String) {
+        val clean = query.trim().take(64)
+        if (clean.isBlank()) return say("Tell me what kind of place you want to find.")
+        val kind = kinds.firstOrNull { Regex("\\b(${it.words})\\b", RegexOption.IGNORE_CASE).containsMatchIn(clean) }
+        withLocation {
+            if (kind != null) {
+                search(kind.label, kind.filters, 1000, false, kind.photonTags)
+            } else {
+                val safe = clean.replace(Regex("[^\\p{L}\\p{N} '-]"), " ").replace(Regex("\\s+"), " ").trim()
+                if (safe.isBlank()) say("I couldn't understand that place search.")
+                else {
+                    val regexName = safe.replace("\"", "")
+                    search(safe, listOf("[name~\"$regexName\",i]"), 1000, false)
+                }
+            }
+        }
+    }
+
+    fun cancelPlacePrompt() {
+        awaitingPlaceKind = false
+        widerSearch = null
+        awaitingWiderDistance = false
+        onExplorePromptDismissed()
     }
 
     private fun now(pattern: String) = SimpleDateFormat(pattern, Locale.US).format(Date())
@@ -180,16 +386,20 @@ class Guide(private val activity: Activity,
     private fun fetch(url: String, post: String? = null): String {
         val c = URL(url).openConnection() as HttpURLConnection
         try {
-            c.connectTimeout = 5000
-            c.readTimeout = 12000
-            c.setRequestProperty("User-Agent", "IRIS Android application/1.0")
+            c.connectTimeout = 8000
+            // Overpass often takes longer for a multi-category travel search.
+            c.readTimeout = 30000
+            c.setRequestProperty("User-Agent", "IRIS Android app (https://github.com/Radit-Raian/Iris)")
             if (post != null) {
                 c.requestMethod = "POST"
                 c.doOutput = true
                 c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
                 c.outputStream.use { it.write(post.toByteArray()) }
             }
-            return c.inputStream.bufferedReader().use { it.readText() }
+            val response = if (c.responseCode in 200..299) c.inputStream else c.errorStream
+            val body = response?.bufferedReader()?.use { it.readText() }.orEmpty()
+            if (c.responseCode !in 200..299) throw java.io.IOException("HTTP ${c.responseCode}")
+            return body
         } finally {
             c.disconnect()
         }
@@ -205,17 +415,30 @@ class Guide(private val activity: Activity,
         "It is ${now.getDouble("temperature_2m").toInt()} degrees and $sky. "
     } catch (e: Exception) { "" }
 
-    /** Public Overpass instances can be busy; retry once on a separate global instance. */
-    private fun findPlaces(query: String, here: Location): List<Place>? {
+    private fun photoUrl(tags: JSONObject?): String? {
+        if (tags == null) return null
+        val direct = tags.optString("image").trim()
+        if (direct.startsWith("https://")) return direct
+        val commons = tags.optString("wikimedia_commons").trim()
+        if (commons.startsWith("File:", ignoreCase = true)) {
+            val filename = URLEncoder.encode(commons.substringAfter(':'), "UTF-8").replace("+", "%20")
+            return "https://commons.wikimedia.org/wiki/Special:FilePath/$filename?width=720"
+        }
+        return null
+    }
+
+    /** Public Overpass instances can be busy; try independent instances before reporting failure. */
+    private fun findPlaces(query: String, here: Location): List<NearbyPlace>? {
         val endpoints = listOf(
             "https://overpass-api.de/api/interpreter",
-            "https://overpass.private.coffee/api/interpreter"
+            "https://overpass.private.coffee/api/interpreter",
+            "https://maps.mail.ru/osm/tools/overpass/api/interpreter"
         )
         for (endpoint in endpoints) {
             try {
                 val items = JSONObject(fetch(endpoint, "data=" + URLEncoder.encode(query, "UTF-8")))
                     .getJSONArray("elements")
-                return (0 until items.length()).mapNotNull { i ->
+                val results = (0 until items.length()).mapNotNull { i ->
                     val e = items.getJSONObject(i)
                     val tags = e.optJSONObject("tags") ?: return@mapNotNull null
                     val name = tags.optString("name:en").ifBlank { tags.optString("name") }
@@ -226,115 +449,143 @@ class Guide(private val activity: Activity,
                     if (!lat.isFinite() || !lon.isFinite()) return@mapNotNull null
                     val distance = FloatArray(1)
                     Location.distanceBetween(here.latitude, here.longitude, lat, lon, distance)
-                    Place(name, lat, lon, distance[0])
+                    NearbyPlace(name, lat, lon, distance[0], photoUrl(tags))
                 }.sortedBy { it.metres }.distinctBy { it.name }.take(10)
-            } catch (_: Exception) {
-                // Try the next instance before reporting that the search failed.
+                if (results.isNotEmpty()) return results
+            } catch (e: Exception) {
+                // Log only the host and failure class; never log a user's location or query.
+                Log.w("IRIS-Places", "Nearby lookup failed at ${URL(endpoint).host}: ${e.javaClass.simpleName}")
             }
         }
         return null
     }
 
-    private fun search(label: String, filters: List<String>, radius: Int, mapWords: String, travel: Boolean) =
+    /** Photon provides an independent nearby search path when public Overpass replicas fail. */
+    private fun findPhotonNearby(radius: Int, here: Location, tags: List<String>): List<NearbyPlace>? {
+        for ((index, tag) in tags.withIndex()) {
+            if (index > 0) Thread.sleep(1100) // Stay within the public demo service's fair-use rate.
+            try {
+                val url = "https://photon.komoot.io/reverse?lon=${here.longitude}&lat=${here.latitude}" +
+                    "&radius=${kotlin.math.ceil(radius / 1000.0).toInt().coerceAtLeast(1)}" +
+                    "&osm_tag=${URLEncoder.encode(tag, "UTF-8")}&limit=10&lang=en"
+                val features = JSONObject(fetch(url)).getJSONArray("features")
+                val results = (0 until features.length()).mapNotNull { i ->
+                    val feature = features.getJSONObject(i)
+                    val name = feature.optJSONObject("properties")?.optString("name").orEmpty()
+                    val coordinates = feature.optJSONObject("geometry")?.optJSONArray("coordinates")
+                        ?: return@mapNotNull null
+                    if (name.isBlank() || coordinates.length() < 2) return@mapNotNull null
+                    val lon = coordinates.optDouble(0, Double.NaN)
+                    val lat = coordinates.optDouble(1, Double.NaN)
+                    if (!lat.isFinite() || !lon.isFinite()) return@mapNotNull null
+                    val distance = FloatArray(1)
+                    Location.distanceBetween(here.latitude, here.longitude, lat, lon, distance)
+                    if (distance[0] > radius) return@mapNotNull null
+                    val extra = feature.optJSONObject("properties")?.optJSONObject("extra")
+                    NearbyPlace(name, lat, lon, distance[0], photoUrl(extra))
+                }.sortedBy { it.metres }.distinctBy { it.name }.take(10)
+                if (results.isNotEmpty()) return results
+            } catch (e: Exception) {
+                Log.w("IRIS-Places", "Photon nearby lookup failed: ${e.javaClass.simpleName}")
+            }
+        }
+        return null
+    }
+
+    /** Text-category fallback for place types not covered by the curated OSM tag list. */
+    private fun findPhotonTextNearby(query: String, radius: Int, here: Location): List<NearbyPlace>? {
+        return try {
+            val url = "https://photon.komoot.io/api/?q=${URLEncoder.encode(query, "UTF-8")}" +
+                "&lat=${here.latitude}&lon=${here.longitude}&limit=30&lang=en"
+            val features = JSONObject(fetch(url)).getJSONArray("features")
+            (0 until features.length()).mapNotNull { i ->
+                val feature = features.getJSONObject(i)
+                val props = feature.optJSONObject("properties") ?: return@mapNotNull null
+                val name = props.optString("name").ifBlank { props.optString("street") }
+                val coords = feature.optJSONObject("geometry")?.optJSONArray("coordinates")
+                    ?: return@mapNotNull null
+                if (name.isBlank() || coords.length() < 2) return@mapNotNull null
+                val lon = coords.optDouble(0, Double.NaN)
+                val lat = coords.optDouble(1, Double.NaN)
+                if (!lat.isFinite() || !lon.isFinite()) return@mapNotNull null
+                val distance = FloatArray(1)
+                Location.distanceBetween(here.latitude, here.longitude, lat, lon, distance)
+                if (distance[0] > radius) return@mapNotNull null
+                NearbyPlace(name, lat, lon, distance[0], photoUrl(props.optJSONObject("extra")))
+            }.sortedBy { it.metres }.distinctBy { it.name }.take(10)
+        } catch (e: Exception) {
+            Log.w("IRIS-Places", "Photon text lookup failed: ${e.javaClass.simpleName}")
+            null
+        }
+    }
+
+    private fun search(label: String, filters: List<String>, radius: Int, travel: Boolean, photonTags: List<String> = emptyList()) {
+        widerSearch = null
+        awaitingWiderDistance = false
+        onPlacesSearchStarted()
         locate { here ->
             say("Looking for $label.")
             net.execute {
-                val sky = if (travel) weather(here) else ""
                 val places = try {
-                    val parts = filters.joinToString("") {
-                        "nwr$it(around:$radius,${here.latitude},${here.longitude});"
+                    val overpass = {
+                        val parts = filters.joinToString("") {
+                            "nwr$it(around:$radius,${here.latitude},${here.longitude});"
+                        }
+                        val query = "[out:json][timeout:20];($parts);out center 50;"
+                        findPlaces(query, here)
                     }
-                    val query = "[out:json][timeout:20];($parts);out center 80;"
-                    findPlaces(query, here)
+                    // Restaurants used to hit Photon first while every other category
+                    // waited on three slow Overpass replicas. Keep provider order uniform.
+                    findPhotonNearby(radius, here, photonTags)
+                        ?: findPhotonTextNearby(label, radius, here)
+                        ?: overpass()
                 } catch (e: Exception) { null }
+                // Don't lead with weather when the requested location results were not found.
+                val sky = if (travel && !places.isNullOrEmpty()) weather(here) else ""
 
                 ui {
-                    val mapSearch = "geo:${here.latitude},${here.longitude}?q=" + Uri.encode(mapWords)
                     if (places.isNullOrEmpty()) {
-                        say(sky + "I couldn't get a list of $label right now. Please try again in a moment.")
+                        awaitingWiderDistance = false
+                        if (radius < maxWiderMeters) {
+                            // Offer a wider search even when nothing was found — a 1 km
+                            // tourist-spot search often returns 0, and that is exactly
+                            // when the wider offer matters most. The user names the
+                            // distance; no preset options are read out.
+                            widerSearch = WiderSearch(label, filters, travel, photonTags, radius, hasResults = false)
+                            awaitingPlaceKind = false
+                            say("I couldn't find $label within ${radiusText(radius)}. Want me to search a wider area? " +
+                                "Tell me how far to search, or say no and pick something else.")
+                        } else {
+                            widerSearch = null
+                            awaitingPlaceKind = true
+                            onExplorePrompt()
+                            say("I couldn't find $label within ${radiusText(radius)} right now. What else would you like to explore? You can try supermarkets or hospitals.")
+                        }
                     } else {
-                        val top = places.take(3).joinToString(", ") { "${it.name}, ${far(it.metres)}" }
-                        say(sky + (if (travel) "You could visit: " else "The nearest are: ") + "$top.")
-                        show(label, sky, places, mapSearch)
+                        onPlacesFound(NearbySearchResult(here.latitude, here.longitude, places, radius))
+                        val count = places.size
+                        val nearest = places.minByOrNull { it.metres }
+                        widerSearch = if (radius < maxWiderMeters)
+                            WiderSearch(label, filters, travel, photonTags, radius, hasResults = true) else null
+                        awaitingWiderDistance = false
+                        val distanceMessage = nearest?.let { " The nearest is ${far(it.metres)} away." }.orEmpty()
+                        val widerMessage = if (widerSearch != null)
+                            " Want to search a wider area? Tell me how far to go, or say no to keep this area." else ""
+                        say(sky + (if (travel) "I found $count places to visit." else "I found $count $label within ${radiusText(radius)}.") +
+                            distanceMessage + " I've pinned them in your camera view. The closest three have floating IRIS cards; tap another pin to bring up its card." + widerMessage)
                     }
                 }
             }
         }
+    }
+
+    private fun radiusText(radius: Int): String = when {
+        radius < 1000 -> "$radius metres"
+        radius % 1000 == 0 -> "${radius / 1000} ${if (radius == 1000) "kilometre" else "kilometres"}"
+        else -> "%.1f kilometres".format(radius / 1000f)
+    }
 
     private fun far(m: Float) =
         if (m < 1000) "${m.toInt()} metres" else "%.1f kilometres".format(m / 1000)
 
-    private fun openMap(uri: String) {
-        try {
-            activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(uri)))
-        } catch (e: Exception) {
-            say("I couldn't find a maps app.")
-        }
-    }
-
-    private fun show(label: String, sky: String, places: List<Place>, mapSearch: String) {
-        val dp = activity.resources.displayMetrics.density
-        fun px(v: Int) = (v * dp).toInt()
-        val bold = Typeface.createFromAsset(activity.assets, "fonts/jost_bold.ttf")
-        val medium = Typeface.createFromAsset(activity.assets, "fonts/jost_medium.ttf")
-        fun words(s: String, size: Float, face: Typeface, colour: Int) = TextView(activity).apply {
-            text = s; textSize = size; typeface = face; setTextColor(colour)
-        }
-        val dialog = Dialog(activity, android.R.style.Theme_Material_NoActionBar)
-        val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        places.forEach { p ->
-            val row = LinearLayout(activity).apply {
-                orientation = LinearLayout.VERTICAL
-                background = Theme.round(Theme.glass, 20 * dp)
-                setPadding(px(18), px(14), px(18), px(14))
-            }
-            row.addView(words(p.name, 17f, bold, Theme.blush))
-            row.addView(words("${far(p.metres)} away  ·  tap to expand", 13f, medium, Theme.gold))
-            val details = words(
-                "${label.replaceFirstChar { it.uppercase() }} near you\nCoordinates: %.5f, %.5f".format(p.lat, p.lon),
-                13f, medium, Color.LTGRAY
-            ).apply {
-                visibility = android.view.View.GONE
-                setPadding(0, px(10), 0, 0)
-            }
-            row.addView(details)
-            row.setOnClickListener {
-                details.visibility = if (details.visibility == android.view.View.VISIBLE)
-                    android.view.View.GONE else android.view.View.VISIBLE
-                row.contentDescription = if (details.visibility == android.view.View.VISIBLE)
-                    "${p.name}, details expanded" else "${p.name}, details collapsed"
-            }
-            list.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = px(10) })
-        }
-        val page = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            background = Theme.background()
-            fitsSystemWindows = true
-            setPadding(px(16), px(16), px(16), px(16))
-        }
-        val header = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val iriOrb = IriView(activity).apply { state = IriView.State.SPEAKING }
-        val titles = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        titles.addView(words(label.replaceFirstChar { it.uppercase() }, 26f, bold, Theme.blush))
-        titles.addView(words(sky + "${now("EEEE h:mm a")}. Data: OpenStreetMap contributors.", 13f, medium, Color.LTGRAY))
-        header.addView(iriOrb, LinearLayout.LayoutParams(px(54), px(54)).apply { rightMargin = px(12) })
-        header.addView(titles, LinearLayout.LayoutParams(0, -2, 1f))
-        page.addView(header)
-        page.addView(ScrollView(activity).apply { addView(list) },
-            LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = px(14) })
-        fun button(s: String, action: () -> Unit) = words(s, 17f, bold, Theme.ink).apply {
-            gravity = android.view.Gravity.CENTER
-            background = Theme.round(Theme.blush, 32 * dp)
-            setPadding(px(20), px(14), px(20), px(14))
-            setOnClickListener { action() }
-            page.addView(this, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(10) })
-        }
-        button("See all on map") { openMap(mapSearch) }
-        button("Back to camera") { dialog.dismiss() }
-        dialog.setContentView(page)
-        dialog.show()
-    }
 }

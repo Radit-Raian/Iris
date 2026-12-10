@@ -1,6 +1,7 @@
 package com.iris.app
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.app.Dialog
 import android.graphics.BitmapFactory
 import android.graphics.Color
@@ -36,15 +37,15 @@ object Library {
         }
         val iriOrb = IriView(activity).apply { state = IriView.State.IDLE }
         val titles = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        val count = store.all().size
-        val sub = words(
-            when (count) {
+        val sub = words("", 13f, medium, Theme.gold)
+        fun updateCount() {
+            val count = store.all().size
+            sub.text = when (count) {
                 0 -> "Nothing saved yet — let's explore!"
                 1 -> "I'm keeping 1 card for you."
                 else -> "I'm keeping $count cards for you."
-            },
-            13f, medium, Theme.gold
-        )
+            }
+        }
         titles.addView(words("Your collection", 26f, bold, Theme.blush))
         titles.addView(sub)
         header.addView(iriOrb, LinearLayout.LayoutParams(px(56), px(56)).apply { rightMargin = px(12) })
@@ -59,6 +60,7 @@ object Library {
         val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
 
         fun fill() {
+            updateCount()
             list.removeAllViews()
             val cards = store.search(search.text.toString())
             if (cards.isEmpty())
@@ -83,10 +85,12 @@ object Library {
                     12f, medium, Color.GRAY))
                 box.addView(words(card.body, 14f, medium, Color.WHITE))
                 box.addView(Button(activity).apply {
-                    text = activity.getString(R.string.remove_card); isAllCaps = false; typeface = medium
+                    text = "Unsave"; isAllCaps = false; typeface = medium
                     setTextColor(Theme.blush)
                     background = Theme.round(Color.TRANSPARENT, 24 * dp)
-                    setOnClickListener { store.delete(card); fill() }
+                    setOnClickListener {
+                        if (store.delete(card)) fill()
+                    }
                 }, LinearLayout.LayoutParams(-2, -2))
                 list.addView(box, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = px(12) })
             }
@@ -98,6 +102,18 @@ object Library {
             override fun afterTextChanged(s: Editable?) = fill()
         })
         page.addView(header)
+        page.addView(Button(activity).apply {
+            text = "Unsave all"; isAllCaps = false; typeface = medium; setTextColor(Theme.blush)
+            background = Theme.round(Theme.glass, 24 * dp)
+            setOnClickListener {
+                if (store.all().isNotEmpty()) AlertDialog.Builder(activity)
+                    .setTitle("Unsave all cards?")
+                    .setMessage("This removes every saved card and its image from this device.")
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Unsave all") { _, _ -> store.clear(); fill() }
+                    .show()
+            }
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(8) })
         page.addView(search, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, px(12), 0, px(14)) })
         page.addView(ScrollView(activity).apply { addView(list) },
             LinearLayout.LayoutParams(-1, 0, 1f))
@@ -109,6 +125,7 @@ object Library {
         })
         dialog.setContentView(page)
         search.setText(query)
+        updateCount()
         fill()
         dialog.show()
     }

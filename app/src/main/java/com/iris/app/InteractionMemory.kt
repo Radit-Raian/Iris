@@ -53,6 +53,16 @@ class InteractionMemory(context: Context) {
         write("recent", recent)
     }
 
+    /** Only explicitly shared likes and facts are sent as optional assistant context. */
+    @Synchronized
+    fun contextForAssistant(): String {
+        val remembered = read("likes").map { "The user likes $it." } + read("notes")
+        return remembered.takeLast(8).joinToString(" ").take(900)
+    }
+
+    @Synchronized
+    fun clear() { prefs.edit().clear().apply() }
+
     private fun read(key: String): List<String> = try {
         val array = JSONArray(prefs.getString(key, "[]"))
         (0 until array.length()).mapNotNull { array.optString(it).takeIf(String::isNotBlank) }

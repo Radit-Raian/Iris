@@ -5,6 +5,13 @@
 
 # Local configuration
 local.properties
+.env
+.env.*
+!backend/.env.example
+backend/node_modules/
+backend/.env
+backend/.env.*
+backups/
 
 # IDE
 .idea/

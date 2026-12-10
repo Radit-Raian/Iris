@@ -45,8 +45,19 @@ class CardStore(context: Context) {
     }
 
     @Synchronized
-    fun delete(card: Saved) {
-        if (write(all().filter { it.id != card.id })) File(card.image).delete()
+    fun delete(card: Saved): Boolean {
+        val deleted = write(all().filter { it.id != card.id })
+        if (deleted && card.image.isNotBlank()) File(card.image).delete()
+        return deleted
+    }
+
+    @Synchronized
+    fun clear(): Int {
+        val cards = all()
+        if (cards.isEmpty()) return 0
+        if (!write(emptyList())) return 0
+        cards.filter { it.image.isNotBlank() }.forEach { File(it.image).delete() }
+        return cards.size
     }
 
     /** Every word must appear in the name or the text. */

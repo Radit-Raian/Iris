@@ -7,14 +7,18 @@ import android.view.MotionEvent
 import android.view.View
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.abs
+import kotlin.math.hypot
 
 enum class Mode { VISION, EXPLORE, CARDS, TEXT }
+enum class NavTab { EXPLORE, MEMORIES, DISCOVER, SETTINGS }
 
 /** A saved card floating on the wall. */
 data class Tile(
     val id: Long, val x: Float, val y: Float, val w: Float,
     val name: String, val body: String, val picture: Bitmap?
 )
+data class NearbyMarker(val id: String, val name: String, val distance: String, val x: Float, val y: Float)
 
 data class Box(
     val name: String, val score: Float, val rect: RectF, val metres: Float?,
@@ -41,7 +45,10 @@ class OverlayView(context: Context) : View(context) {
     var onSave: (Int) -> Unit = {}
     var onSpeak: (Card) -> Unit = {}
     var onLibrary: () -> Unit = {}
-    var onTileSave: (Tile) -> Unit = {}
+    var onNavigate: (NavTab) -> Unit = {}
+    var onTileUnsave: (Tile) -> Unit = {}
+    var onLocationSelect: (NearbyMarker) -> Unit = {}
+    var onNearbySwipe: (Int) -> Unit = {}
     var onShare: (String) -> Unit = {}
     var onRead: (String) -> Unit = {}
     var onReadText: (String) -> Unit = onRead
@@ -61,6 +68,8 @@ class OverlayView(context: Context) : View(context) {
     /** Header chip and mode bar stay hidden (bare camera) until a long press reveals them. */
     var chrome = false
         private set
+    var navTab = NavTab.DISCOVER
+        private set
     private val longPress = Runnable {
         chrome = !chrome
         onChrome(chrome)
@@ -70,6 +79,7 @@ class OverlayView(context: Context) : View(context) {
     private class DismissAnim(val card: Card, val dir: Int, val startMs: Long)
 
     private val shareAreas = mutableListOf<Pair<Card, RectF>>()
+    private val locationAreas = mutableListOf<Pair<NearbyMarker, RectF>>()
     private val saveAreas = mutableListOf<Pair<Int, RectF>>()
     private val speakAreas = mutableListOf<Pair<Card, RectF>>()
 
@@ -92,6 +102,13 @@ class OverlayView(context: Context) : View(context) {
     }
     private val bold = text.typeface
     private val medium = Typeface.createFromAsset(context.assets, "fonts/jost_medium.ttf")
+    private val navIcons = listOf(
+        R.drawable.nav_explore, R.drawable.nav_memories,
+        R.drawable.nav_discover, R.drawable.nav_settings
+    ).map { BitmapFactory.decodeResource(resources, it) }
+    private val navIconPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val exploreGlobeBitmap = BitmapFactory.decodeResource(resources, R.drawable.gemini_globe)
+    private val exploreGlobePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
     fun scene(newBoxes: List<Box>, newCards: List<Card>, info: String) {
         boxes = newBoxes
@@ -101,14 +118,15 @@ class OverlayView(context: Context) : View(context) {
     }
 
     /** Updates HUD scene and AR wall in a single invalidation pass. */
-    fun update(newBoxes: List<Box>, newCards: List<Card>, info: String, newTiles: List<Tile>) {
+    fun update(newBoxes: List<Box>, newCards: List<Card>, info: String, newTiles: List<Tile>, newLocations: List<NearbyMarker> = locationMarkers) {
         val changed = status != info || boxes !== newBoxes || cards !== newCards ||
             tiles !== newTiles || dismissing.isNotEmpty() || note != null ||
-            boxes.isNotEmpty() || cards.isNotEmpty() || newTiles.isNotEmpty()
+            boxes.isNotEmpty() || cards.isNotEmpty() || newTiles.isNotEmpty() || locationMarkers != newLocations
         boxes = newBoxes
         cards = newCards
         status = info
         tiles = newTiles
+        locationMarkers = newLocations
         if (changed) invalidate()
     }
 
@@ -120,10 +138,45 @@ class OverlayView(context: Context) : View(context) {
     }
 
     private var tiles = listOf<Tile>()
+    private var locationMarkers = listOf<NearbyMarker>()
+    private var exploreGlobeVisible = false
+    private var exploreGlobeX = 0f
+    private var exploreGlobeY = 0f
+    private var exploreMapBitmap: Bitmap? = null
+    private var exploreMapCorners: FloatArray? = null
+    private var exploreMapRadiusMeters: Int = 1000
+    private var exploreTransitionAt = 0L
+    private var touchStartX = 0f
+    private var touchStartY = 0f
     private var opened: Tile? = null
     private val searchArea = RectF()
 
     fun wall(t: List<Tile>) { tiles = t; invalidate() }
+
+    fun setNavTab(tab: NavTab) { navTab = tab; invalidate() }
+
+    fun focusCard(id: Int) { focusedId = id; invalidate() }
+
+    fun setExploreGlobe(visible: Boolean, x: Float = 0f, y: Float = 0f) {
+        exploreGlobeVisible = visible
+        if (visible) { exploreGlobeX = x; exploreGlobeY = y }
+        invalidate()
+    }
+
+    fun setExploreMap(bitmap: Bitmap?, corners: FloatArray?, radiusMeters: Int = 1000) {
+        if (exploreMapCorners == null && corners != null) exploreTransitionAt = SystemClock.uptimeMillis()
+        if (corners == null && bitmap == null) exploreTransitionAt = 0L
+        exploreMapBitmap = bitmap
+        exploreMapCorners = corners
+        exploreMapRadiusMeters = radiusMeters.coerceAtLeast(1000)
+        invalidate()
+    }
+
+    fun removeTile(id: Long) {
+        tiles = tiles.filterNot { it.id == id }
+        if (opened?.id == id) opened = null
+        invalidate()
+    }
 
     private fun area(t: Tile) = RectF(t.x - t.w / 2, t.y - t.w * 0.78f, t.x + t.w / 2, t.y + t.w * 0.78f)
 
@@ -284,35 +337,55 @@ class OverlayView(context: Context) : View(context) {
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
         when (e.action) {
-            MotionEvent.ACTION_DOWN -> postDelayed(longPress, 600)
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> removeCallbacks(longPress)
+            MotionEvent.ACTION_DOWN -> {
+                touchStartX = e.x
+                touchStartY = e.y
+                postDelayed(longPress, 600)
+            }
+            MotionEvent.ACTION_UP -> {
+                removeCallbacks(longPress)
+                val dx = e.x - touchStartX
+                val startsOnAction = closeAreas.any { it.second.contains(touchStartX, touchStartY) } ||
+                    saveAreas.any { it.second.contains(touchStartX, touchStartY) } ||
+                    speakAreas.any { it.second.contains(touchStartX, touchStartY) } ||
+                    shareAreas.any { it.second.contains(touchStartX, touchStartY) } ||
+                    locationAreas.any { it.second.contains(touchStartX, touchStartY) }
+                if (exploreMapCorners != null && !startsOnAction && abs(dx) > 56 * dp && touchStartY < barTop()) {
+                    onNearbySwipe(if (dx < 0f) 1 else -1)
+                    return true
+                }
+            }
+            MotionEvent.ACTION_CANCEL -> removeCallbacks(longPress)
         }
         if (e.action != MotionEvent.ACTION_DOWN) return true
         if (intro.tap(e.x, e.y)) { invalidate(); return true }
-        if (chrome && e.y >= barTop()) {
-            val slot = (e.x / width * 4).toInt().coerceIn(0, 3)
-            mode = Mode.values()[slot]
-            boxes = emptyList(); cards = emptyList()
-            tiles = emptyList(); opened = null
-            onMode(mode)
+        val bar = RectF(12 * dp, barTop() + 6 * dp, width - 12 * dp, height - 8 * dp)
+        if (bar.contains(e.x, e.y)) {
+            val slot = ((e.x - bar.left) / bar.width() * NavTab.values().size).toInt()
+                .coerceIn(0, NavTab.values().lastIndex)
+            navTab = NavTab.values()[slot]
+            opened = null
+            onNavigate(navTab)
         } else if (mode == Mode.CARDS) {
             val t = opened
             if (t != null) {
                 when (openButtons.indexOfFirst { it.contains(e.x, e.y) }) {
                     1 -> onRead(t.body.substringBeforeLast('\n'))
                     2 -> onShare("${t.name}: ${t.body}")
-                    0 -> onTileSave(t)
+                    0 -> onTileUnsave(t)
                     else -> opened = null
                 }
             } else if (searchArea.contains(e.x, e.y)) onLibrary()
             else opened = tiles.lastOrNull { area(it).contains(e.x, e.y) }
         } else {
+            val location = locationAreas.lastOrNull { it.second.contains(e.x, e.y) }
             val close = closeAreas.lastOrNull { it.second.contains(e.x, e.y) }
             val card = cardAreas.lastOrNull { it.second.contains(e.x, e.y) }
             val save = saveAreas.lastOrNull { it.second.contains(e.x, e.y) }
             val speak = speakAreas.lastOrNull { it.second.contains(e.x, e.y) }
             val share = shareAreas.lastOrNull { it.second.contains(e.x, e.y) }
             when {
+                location != null -> onLocationSelect(location.first)
                 share != null -> onShare("${share.first.title}: ${share.first.body}")
                 save != null -> onSave(save.first)
                 speak != null -> onSpeak(speak.first)
@@ -377,7 +450,7 @@ class OverlayView(context: Context) : View(context) {
     override fun onDraw(canvas: Canvas) {
         val now = SystemClock.uptimeMillis()
         val tSec = now / 1000f
-        closeAreas.clear(); cardAreas.clear(); saveAreas.clear(); speakAreas.clear(); shareAreas.clear()
+        closeAreas.clear(); cardAreas.clear(); saveAreas.clear(); speakAreas.clear(); shareAreas.clear(); locationAreas.clear()
         // Vision mode keeps its detections for touch only; the blue boxes are drawn in Text mode alone.
         if (mode == Mode.TEXT) boxes.forEach { b ->
             line.color = Color.rgb(0, 220, 255); line.strokeWidth = 2.5f * dp
@@ -388,6 +461,12 @@ class OverlayView(context: Context) : View(context) {
             label(canvas, caption,
                 b.rect.left, b.rect.top - 28 * dp, line.color)
         }
+        drawExploreMap(canvas)
+        val globeAlpha = if (exploreTransitionAt == 0L) 1f else
+            (1f - (now - exploreTransitionAt) / 850f).coerceIn(0f, 1f)
+        if (exploreGlobeVisible) drawExploreGlobe(canvas, exploreGlobeX, exploreGlobeY, 1f)
+        else if (globeAlpha > 0f && exploreTransitionAt != 0L)
+            drawExploreGlobe(canvas, exploreGlobeX, exploreGlobeY, globeAlpha)
         // The focused card is drawn last so it sits on top
         cards.sortedBy { it.id == focusedId }.forEach { drawCard(canvas, it, registerHit = true) }
 
@@ -411,21 +490,23 @@ class OverlayView(context: Context) : View(context) {
         }
 
         drawWall(canvas)
+        drawLocationPins(canvas)
         intro.draw(canvas, width, height, now)
-        val latest = if (mode == Mode.CARDS) null else cards.maxByOrNull { it.id }
+        val latest = if (mode == Mode.CARDS || exploreMapCorners != null) null else
+            cards.firstOrNull { it.id == focusedId } ?: cards.maxByOrNull { it.id }
         if (latest != null) {
             drawCaption(canvas, latest.x, latest.y,
                 latest.obj.ifEmpty { latest.title.lowercase() }.replaceFirstChar { it.uppercase() },
                 latest.topic.ifEmpty { Knowledge.facts[latest.obj.ifEmpty { latest.title.lowercase() }]?.title ?: "Explore" }
                     .replaceFirstChar { it.uppercase() })
             rects[latest.id]?.let { drawIriSubtitle(canvas, it, tSec) }
-        } else if (note != null && !intro.active) {
+        } else if (note != null && !intro.active && exploreMapCorners == null) {
             // no card yet: Iri sits near the top-left and talks
             drawIriSubtitle(canvas, RectF(width * 0.08f, height * 0.30f, width * 0.08f + 1f, height * 0.30f + 1f), tSec)
         }
         if (chrome) drawHeader(canvas, tSec)
         if (latest == null && intro.active) note?.let { drawNote(canvas, it, tSec) }
-        if (chrome) drawBar(canvas)
+        drawBar(canvas)
 
         if (dismissing.isNotEmpty() || note != null || latest != null) {
             postInvalidateOnAnimation()
@@ -433,6 +514,95 @@ class OverlayView(context: Context) : View(context) {
     }
 
     private val rects = HashMap<Int, RectF>()
+
+    private fun drawExploreMap(canvas: Canvas) {
+        val corners = exploreMapCorners ?: return
+        if (corners.size < 8) return
+        val progress = if (exploreTransitionAt == 0L) 1f else
+            ((SystemClock.uptimeMillis() - exploreTransitionAt) / 850f).coerceIn(0f, 1f)
+        val alphaSave = canvas.saveLayerAlpha(0f, 0f, width.toFloat(), height.toFloat(), (progress * 255).toInt())
+        val path = Path().apply {
+            moveTo(corners[0], corners[1]); lineTo(corners[2], corners[3])
+            lineTo(corners[4], corners[5]); lineTo(corners[6], corners[7]); close()
+        }
+        val save = canvas.save()
+        canvas.clipPath(path)
+        val bitmap = exploreMapBitmap
+        if (bitmap != null) {
+            val source = floatArrayOf(0f, 0f, bitmap.width.toFloat(), 0f,
+                bitmap.width.toFloat(), bitmap.height.toFloat(), 0f, bitmap.height.toFloat())
+            val matrix = Matrix()
+            if (matrix.setPolyToPoly(source, 0, corners, 0, 4)) {
+                fill.color = Color.WHITE
+                canvas.drawBitmap(bitmap, matrix, fill)
+            }
+        } else {
+            fill.color = Color.argb(205, 48, 76, 72)
+            canvas.drawPath(path, fill)
+            line.color = Color.argb(180, 184, 239, 202)
+            line.strokeWidth = 2 * dp
+            for (i in 1..5) {
+                val f = i / 6f
+                val x1 = corners[0] + (corners[2] - corners[0]) * f
+                val y1 = corners[1] + (corners[3] - corners[1]) * f
+                val x2 = corners[6] + (corners[4] - corners[6]) * f
+                val y2 = corners[7] + (corners[5] - corners[7]) * f
+                canvas.drawLine(x1, y1, x2, y2, line)
+                val ax = corners[0] + (corners[6] - corners[0]) * f
+                val ay = corners[1] + (corners[7] - corners[1]) * f
+                val bx = corners[2] + (corners[4] - corners[2]) * f
+                val by = corners[3] + (corners[5] - corners[3]) * f
+                canvas.drawLine(ax, ay, bx, by, line)
+            }
+        }
+        canvas.restoreToCount(save)
+        line.color = Color.argb(205, 209, 255, 218)
+        line.strokeWidth = 2.5f * dp
+        canvas.drawPath(path, line)
+        val cx = (corners[0] + corners[2] + corners[4] + corners[6]) * 0.25f
+        val cy = (corners[1] + corners[3] + corners[5] + corners[7]) * 0.25f
+        val radius = (0..3).map { i -> hypot(corners[i * 2] - cx, corners[i * 2 + 1] - cy) }
+            .average().toFloat().coerceAtLeast(1f)
+        val glow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = RadialGradient(cx, cy, radius * 1.35f,
+                intArrayOf(Color.argb(115, 255, 248, 211), Color.argb(65, 132, 215, 255), Color.TRANSPARENT),
+                floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP)
+        }
+        canvas.drawCircle(cx, cy, radius * 1.35f, glow)
+        fill.color = Color.argb(200, 255, 255, 255)
+        canvas.drawCircle(cx, cy, 3.5f * dp, fill)
+        text.textAlign = Paint.Align.LEFT
+        text.textSize = 10f * dp
+        text.color = Color.WHITE
+        val radiusKm = exploreMapRadiusMeters / 1000
+        canvas.drawText("$radiusKm km radius  ·  © OpenStreetMap", max(8 * dp, corners[6] + 8 * dp),
+            min(height - 10 * dp, corners[7] - 8 * dp), text)
+        text.textAlign = Paint.Align.CENTER
+        text.typeface = bold
+        canvas.restoreToCount(alphaSave)
+    }
+
+    private fun drawExploreGlobe(canvas: Canvas, x: Float, y: Float, alpha: Float) {
+        val radius = 52 * dp
+        val layer = canvas.saveLayerAlpha(x - 145 * dp, y - 90 * dp, x + 145 * dp,
+            y + 120 * dp, (alpha.coerceIn(0f, 1f) * 255).toInt())
+        val halo = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = RadialGradient(x, y, radius * 1.5f,
+                intArrayOf(Color.argb(105, 116, 201, 255), Color.TRANSPARENT), null, Shader.TileMode.CLAMP)
+        }
+        canvas.drawCircle(x, y, radius * 1.5f, halo)
+        canvas.drawBitmap(exploreGlobeBitmap, null,
+            RectF(x - radius, y - radius, x + radius, y + radius), exploreGlobePaint)
+        fill.color = Color.argb(220, 24, 20, 31)
+        val label = RectF(x - 132 * dp, y + radius + 10 * dp, x + 132 * dp, y + radius + 46 * dp)
+        canvas.drawRoundRect(label, 18 * dp, 18 * dp, fill)
+        text.textAlign = Paint.Align.CENTER
+        text.textSize = 14f * dp
+        text.color = Color.WHITE
+        canvas.drawText("What would you like to explore?", x, label.centerY() + 5 * dp, text)
+        text.typeface = bold
+        canvas.restoreToCount(layer)
+    }
 
     /** Reference-style card: rainbow border while loading, topic colour when ready. */
     private fun drawCard(canvas: Canvas, c: Card, registerHit: Boolean) {
@@ -536,11 +706,11 @@ class OverlayView(context: Context) : View(context) {
         canvas.drawRoundRect(bar, 34 * dp, 34 * dp, fill)
         line.color = Theme.edge; line.strokeWidth = dp
         canvas.drawRoundRect(bar, 34 * dp, 34 * dp, line)
-        val slot = bar.width() / 4
-        listOf("Vision", "Explore", "Cards", "Text").forEachIndexed { i, name ->
-            val on = Mode.values()[i] == mode
+        val slot = bar.width() / NavTab.values().size
+        NavTab.values().forEachIndexed { i, tab ->
+            val on = NavTab.values()[i] == navTab
             val cx = bar.left + slot * (i + 0.5f)
-            val cy = bar.top + 24 * dp
+            val cy = bar.centerY()
             if (on) {
                 fill.color = Theme.blush
                 canvas.drawRoundRect(
@@ -549,48 +719,35 @@ class OverlayView(context: Context) : View(context) {
                 )
             }
             icon(canvas, i, cx, cy, if (on) Theme.ink else Theme.blush)
-            text.textSize = 12.5f * dp
-            text.color = if (on) Theme.gold else Theme.blush
-            canvas.drawText(name, cx - text.measureText(name) / 2, bar.bottom - 11 * dp, text)
         }
     }
 
-    private fun icon(canvas: Canvas, i: Int, x: Float, y: Float, colour: Int) {
-        val u = 10 * dp
-        line.color = colour; line.strokeWidth = 2 * dp
-        line.strokeCap = Paint.Cap.ROUND
-        fill.color = colour
-        val p = Path()
-        when (i) {
-            0 -> {          // eye (Vision)
-                p.moveTo(x - u * 1.3f, y)
-                p.quadTo(x, y - u * 1.3f, x + u * 1.3f, y)
-                p.quadTo(x, y + u * 1.3f, x - u * 1.3f, y)
-                canvas.drawPath(p, line)
-                canvas.drawCircle(x, y, u * 0.35f, fill)
-            }
-            1 -> {          // sparkle (Explore)
-                p.moveTo(x, y - u)
-                p.quadTo(x, y, x + u, y)
-                p.quadTo(x, y, x, y + u)
-                p.quadTo(x, y, x - u, y)
-                p.quadTo(x, y, x, y - u)
-                canvas.drawPath(p, fill)
-                canvas.drawPath(p, line)
-            }
-            else -> {       // stacked cards (Cards)
-                if (i == 3) {
-                    canvas.drawRoundRect(x - u, y - u * 1.1f, x + u, y + u * 1.1f, 3 * dp, 3 * dp, line)
-                    for (row in -1..1) canvas.drawLine(x - u * 0.55f, y + row * u * 0.45f,
-                        x + u * 0.55f, y + row * u * 0.45f, line)
-                } else {
-                    canvas.drawRoundRect(x - u, y - u * 0.5f, x + u * 0.4f, y + u, 3 * dp, 3 * dp, line)
-                    canvas.drawLine(x - u * 0.4f, y - u, x + u, y - u, line)
-                    canvas.drawLine(x + u, y - u, x + u, y + u * 0.4f, line)
-                }
-            }
+    private fun drawLocationPins(canvas: Canvas) {
+        locationMarkers.forEach { marker ->
+            if (marker.x !in 0f..width.toFloat() || marker.y !in 0f..barTop().toFloat()) return@forEach
+            fill.color = Color.rgb(255, 74, 104)
+            canvas.drawCircle(marker.x, marker.y - 8 * dp, 8 * dp, fill)
+            canvas.drawPath(Path().apply {
+                moveTo(marker.x - 5 * dp, marker.y - 3 * dp)
+                lineTo(marker.x, marker.y + 5 * dp)
+                lineTo(marker.x + 5 * dp, marker.y - 3 * dp)
+                close()
+            }, fill)
+            fill.color = Color.WHITE
+            canvas.drawCircle(marker.x, marker.y - 8 * dp, 3 * dp, fill)
+            locationAreas += marker to RectF(marker.x - 20 * dp, marker.y - 31 * dp,
+                marker.x + 20 * dp, marker.y + 13 * dp)
         }
-        line.strokeCap = Paint.Cap.BUTT
+        text.typeface = bold
+        text.textAlign = Paint.Align.CENTER
+    }
+
+    private fun icon(canvas: Canvas, i: Int, x: Float, y: Float, colour: Int) {
+        val bitmap = navIcons[i]
+        val size = 31 * dp
+        navIconPaint.colorFilter = PorterDuffColorFilter(colour, PorterDuff.Mode.SRC_IN)
+        canvas.drawBitmap(bitmap, null, RectF(x - size / 2f, y - size / 2f, x + size / 2f, y + size / 2f), navIconPaint)
+        navIconPaint.colorFilter = null
     }
 
     /** Brand chip at the top left featuring Iri's animated flower/orb, with live metrics underneath. */

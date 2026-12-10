@@ -1,6 +1,7 @@
 package com.iris.app
 
 import android.Manifest
+import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -31,10 +32,14 @@ import com.google.mediapipe.tasks.core.BaseOptions
 import com.google.mediapipe.tasks.vision.core.RunningMode
 import com.google.mediapipe.tasks.vision.imageclassifier.ImageClassifier
 import com.google.mediapipe.tasks.vision.objectdetector.ObjectDetector
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.concurrent.Executors
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.atan2
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
@@ -89,6 +94,8 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
     private var running = false
 
     private lateinit var iri: Iri
+    private lateinit var aiClient: AiClient
+    private val conversation = IriConversation()
     private val assistant = Assistant()
     private lateinit var store: CardStore
     private lateinit var memory: InteractionMemory
@@ -98,6 +105,12 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     private lateinit var guide: Guide
+    @Volatile private var explorePromptActive = false
+    @Volatile private var nearbyExploreActive = false
+    private var explorePromptAnchor: Anchor? = null
+    private val exploreMapAnchors = mutableListOf<Anchor>()
+    @Volatile private var exploreMapBitmap: Bitmap? = null
+    @Volatile private var exploreMapRadiusMeters: Int = 1000
     private var afterLocation: (() -> Unit)? = null
     private val askLocation =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
@@ -138,6 +151,7 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
 
     private val worker = Executors.newSingleThreadExecutor()
     private val net = Executors.newSingleThreadExecutor()
+    private val placePhotoLoader = Executors.newSingleThreadExecutor()
     private val storage = Executors.newSingleThreadExecutor()
 
     @Volatile private var busy = false
@@ -153,8 +167,18 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
     private val closed = mutableMapOf<String, Long>()
     private class Spot(val card: Saved, val picture: Bitmap?, val x: Float, val y: Float, val z: Float)
     private var wall: List<Spot>? = null        // GL thread only
+    private class PlaceAnchor(val id: Int, val place: NearbyPlace, val anchor: Anchor) {
+        var cardAnchor: Anchor? = null
+        @Volatile var picture: Bitmap? = null
+        @Volatile var loading = false
+        @Volatile var saved = false
+    }
+    private val placeAnchors = mutableListOf<PlaceAnchor>() // GL thread only
+    @Volatile private var pendingNearbySearch: NearbySearchResult? = null
     @Volatile private var wallQuery = ""
     private var nextId = 0
+    private var nextPlaceCardId = -100_000
+    @Volatile private var selectedPlaceCardId: Int? = null
     private class PendingPick(val box: Box, val screenX: Float, val screenY: Float, val tappedAt: Long)
     private var pickAt: PendingPick? = null
     private var pendingLaunchIntro = false
@@ -198,6 +222,8 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
         setContentView(root)
         store = CardStore(this)
         memory = InteractionMemory(this)
+        AppCheckRuntime.initialize(this)
+        aiClient = AiClient(this)
         iri = Iri(this, face, { hud.note(it); hideNoteLater(maxOf(9000L, it.length * 70L + 5000L)) }, { heard(it) }) {
             hud.note("Voice input isn't available right now. Tap Iri to try again.")
             hideNoteLater()
@@ -209,28 +235,54 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
                 askMic.launch(Manifest.permission.RECORD_AUDIO)
             }
         }
-        guide = Guide(this, { iri.say(it) }) { action ->
-            if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
-                checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-            ) {
-                action()
-            } else {
-                afterLocation = action
-                askLocation.launch(
-                    arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
-                )
+        guide = Guide(
+            activity = this,
+            say = { iri.say(it) },
+            withLocation = { action ->
+                if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+                    checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                ) {
+                    action()
+                } else {
+                    afterLocation = action
+                    askLocation.launch(
+                        arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+                    )
+                }
+            },
+            onPlacesFound = { result -> installNearbyPlaces(result) },
+            // Keep the anchored globe visible until the anchored map arrives, so they cross-fade in place.
+            onPlacesSearchStarted = { startNearbyExplore() },
+            onExplorePrompt = { startNearbyExplore(showPrompt = true) },
+            onExplorePromptDismissed = {
+                nearbyExploreActive = false
+                dismissExploreGlobe()
             }
-        }
-        hud.onSave = { id -> glView.queueEvent { save(id) } }
+        )
+        hud.onSave = { id -> glView.queueEvent { toggleSaved(id) } }
         hud.onSpeak = { c -> iri.say(spoken(c.body)) }
         hud.onLibrary = { Library.show(this, store) }
+        hud.onNavigate = { tab -> navigate(tab) }
+        hud.onLocationSelect = { marker ->
+            marker.id.substringBefore(':').toIntOrNull()?.let { id ->
+                glView.queueEvent {
+                    selectedPlaceCardId = id
+                    positionNearbyCards()
+                }
+                hud.focusCard(id)
+            }
+            iri.say("${marker.name} is about ${marker.distance} away. Its Explore card is highlighted.")
+        }
+        hud.onNearbySwipe = { direction -> glView.queueEvent { advanceNearbyCards(direction) } }
         hud.onRead = { iri.say(it) }
         hud.onReadText = { iri.say(readText(it)) }
-        hud.onTileSave = { tile ->
+        hud.onTileUnsave = { tile ->
             storage.execute {
-                val saved = store.add(tile.name, tile.body, tile.picture)
+                val savedCard = store.all().firstOrNull { it.id == tile.id }
+                val removed = savedCard != null && store.delete(savedCard)
                 if (!destroyed) runOnUiThread {
-                    iri.say(if (saved) assistant.onCardSaved() else "I couldn't save that card. Please try again.")
+                    if (removed) hud.removeTile(tile.id)
+                    iri.say(if (removed) "Removed ${tile.name} from Memories." else "I couldn't remove that card. Please try again.")
                 }
             }
         }
@@ -291,6 +343,109 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
             askCamera.launch(Manifest.permission.CAMERA)
         }
+    }
+
+    private fun navigate(tab: NavTab) {
+        hud.setNavTab(tab)
+        when (tab) {
+            NavTab.EXPLORE -> {
+                if (!hud.intro.active) guide.beginExplorePrompt()
+            }
+            NavTab.MEMORIES -> Library.show(this, store)
+            NavTab.DISCOVER -> {
+                nearbyExploreActive = false
+                hud.setExploreMap(null, null)
+                hud.setExploreGlobe(false)
+                hud.switchTo(Mode.VISION)
+            }
+            NavTab.SETTINGS -> SettingsPanel.show(
+                this, aiClient,
+                onVoice = {
+                    if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                        iri.startVoiceControl()
+                    } else askMic.launch(Manifest.permission.RECORD_AUDIO)
+                },
+                onClearMemory = {
+                    memory.clear()
+                    iri.say("I cleared your saved personal details and recent question list.")
+                }
+            )
+        }
+    }
+
+    private fun dismissExploreGlobe() {
+        explorePromptActive = false
+        if (::glView.isInitialized && !destroyed) {
+            glView.queueEvent {
+                explorePromptAnchor?.detach()
+                explorePromptAnchor = null
+            }
+        }
+        if (::hud.isInitialized) runOnUiThread { hud.setExploreGlobe(false) }
+    }
+
+    private fun openMemories(query: String = "") {
+        hud.setNavTab(NavTab.MEMORIES)
+        Library.show(this, store, query)
+    }
+
+    private fun installNearbyPlaces(result: NearbySearchResult) {
+        exploreMapBitmap = null
+        exploreMapRadiusMeters = result.radiusMeters.coerceAtLeast(1000)
+        glView.queueEvent { pendingNearbySearch = result }
+    }
+
+    private fun startNearbyExplore(showPrompt: Boolean = false) {
+        nearbyExploreActive = true
+        if (mode != Mode.VISION) hud.switchTo(Mode.VISION)
+        if (::glView.isInitialized && !destroyed) glView.queueEvent {
+            placeAnchors.forEach { it.anchor.detach(); it.cardAnchor?.detach() }
+            placeAnchors.clear()
+            exploreMapAnchors.forEach { it.detach() }
+            exploreMapAnchors.clear()
+            exploreMapBitmap = null
+            selectedPlaceCardId = null
+            if (showPrompt) explorePromptActive = true
+        }
+    }
+
+    /** Put the Explore prompt in the live AR view at a fixed world point in front of the user. */
+    private fun createExplorePromptAnchor(frame: Frame) {
+        val camera = frame.camera
+        if (!explorePromptActive || camera.trackingState != TrackingState.TRACKING) return
+        val planeHit = frame.hitTest(width * 0.5f, height * 0.5f).firstOrNull { hit ->
+            val plane = hit.trackable as? Plane
+            plane?.trackingState == TrackingState.TRACKING &&
+                plane.type == Plane.Type.HORIZONTAL_UPWARD_FACING && plane.isPoseInPolygon(hit.hitPose)
+        }
+        explorePromptAnchor = try {
+            planeHit?.createAnchor() ?: run {
+                val p = camera.pose.transformPoint(floatArrayOf(0f, 0f, -1.5f))
+                session?.createAnchor(Pose.makeTranslation(p[0], p[1], p[2]))
+            }
+        } catch (e: Exception) {
+            Log.w("IRIS", "Couldn't anchor Explore prompt", e)
+            null
+        }
+    }
+
+    private fun projectAnchor(camera: Camera, anchor: Anchor): Pair<Float, Float>? {
+        if (anchor.trackingState != TrackingState.TRACKING) return null
+        val clip = FloatArray(4)
+        val pose = anchor.pose
+        GlMatrix.multiplyMV(clip, 0, viewProjection(camera), 0,
+            floatArrayOf(pose.tx(), pose.ty(), pose.tz(), 1f), 0)
+        if (clip[3] <= 0f) return null
+        val x = (clip[0] / clip[3] + 1f) * 0.5f * width
+        val y = (1f - clip[1] / clip[3]) * 0.5f * height
+        return if (x.isFinite() && y.isFinite()) x to y else null
+    }
+
+    /** Corners of the map surface, in TL, TR, BR, BL order, projected from four world anchors. */
+    private fun projectExploreMap(camera: Camera): FloatArray? {
+        if (exploreMapAnchors.size != 4 || exploreMapAnchors.any { it.trackingState != TrackingState.TRACKING }) return null
+        val points = exploreMapAnchors.map { projectAnchor(camera, it) ?: return null }
+        return FloatArray(8).also { out -> points.forEachIndexed { i, p -> out[i * 2] = p.first; out[i * 2 + 1] = p.second } }
     }
 
     private fun registerConnectivityMonitor() {
@@ -381,6 +536,7 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
         }
         iri.close()
         guide.close()
+        explorePromptActive = false
         metrics.close()
         session?.close()
         worker.execute {
@@ -392,6 +548,7 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
         }
         worker.shutdown()
         net.shutdown()
+        placePhotoLoader.shutdown()
         storage.shutdown()
     }
 
@@ -444,6 +601,16 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
             background.draw(frame)
             val camera = frame.camera
             val tracking = camera.trackingState == TrackingState.TRACKING
+            if (tracking && explorePromptActive &&
+                (explorePromptAnchor == null || explorePromptAnchor?.trackingState != TrackingState.TRACKING)) {
+                explorePromptAnchor?.detach()
+                explorePromptAnchor = null
+                createExplorePromptAnchor(frame)
+            }
+            if (tracking) pendingNearbySearch?.let { result ->
+                pendingNearbySearch = null
+                placeNearbyAnchors(frame, result)
+            }
             results?.let { results = null; place(frame, it, tracking) }
             val tiles = if (mode == Mode.CARDS && tracking) projectWall(camera) else emptyList()
             pickAt?.let {
@@ -461,11 +628,22 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
             metrics.frame(mode.name)
 
             if (SystemClock.uptimeMillis() - boxTime > 1000) boxes = emptyList()
-            val cards = if (tracking) project(camera) else emptyList()
+            val cards = if (tracking) {
+                if (nearbyExploreActive) projectNearbyCards(camera) else project(camera)
+            } else emptyList()
             val info = if (tracking) metrics.summary else "Move the phone slowly to start AR"
             val shown = boxes
             seen = shown.map { it.name }.distinct()
-            if (!destroyed) runOnUiThread { if (!destroyed) hud.update(shown, cards, info, tiles) }
+            val mapPins = if (tracking && nearbyExploreActive) projectNearbyPlaces(camera) else emptyList()
+            val mapCorners = if (tracking && nearbyExploreActive) projectExploreMap(camera) else null
+            val globe = if (tracking && explorePromptActive) explorePromptAnchor?.let { projectAnchor(camera, it) } else null
+            if (!destroyed) runOnUiThread {
+                if (!destroyed) {
+                    hud.setExploreMap(exploreMapBitmap, mapCorners, exploreMapRadiusMeters)
+                    hud.setExploreGlobe(globe != null, globe?.first ?: 0f, globe?.second ?: 0f)
+                    hud.update(shown, cards, info, tiles, mapPins)
+                }
+            }
         } catch (e: Exception) {
             Log.e("IRIS", "Frame failed", e)
         }
@@ -647,6 +825,7 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
         }
         if (pins.size >= MAX_PINNED_CARDS) pins.removeAt(0).anchor.detach()
         val p = Pin(nextId++, box.name, anchor)
+        p.saved = store.all().any { it.name.equals(box.name, true) }
         val body = Info.offline(box.name).second
         p.obj = box.name
         p.topic = Interests.topicFor(interests, box.name)   // e.g. clock -> Space, if you picked Space
@@ -658,14 +837,27 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
         val started = SystemClock.uptimeMillis()
         net.execute {
             if (destroyed) return@execute
-            val online = if (Info.isOnline(this)) Info.online(box.name) else null
+            val hasNetwork = Info.isOnline(this)
+            val prompt = "Explain ${box.name} briefly and clearly${p.topic.takeIf { it.isNotBlank() }?.let { " with a connection to $it" } ?: ""}."
+            val messages = conversation.begin(prompt)
+            val generated = if (hasNetwork) aiClient.reply(
+                "object_explanation", messages, memory.contextForAssistant()
+            ) else null
+            val online = if (hasNetwork && generated == null) Info.search(box.name) ?: Info.online(box.name) else null
             if (destroyed) return@execute
-            if (online != null) {
+            if (generated != null) {
+                p.body = generated.text
+                conversation.finish(generated.text)
+            } else if (online != null) {
                 p.body = "${online.second}\n${online.first}"
-            } else if (!Info.isOnline(this)) {
+                conversation.finish(online.second)
+            } else if (!hasNetwork) {
                 assistant.connectivityUpdate(false)?.let { msg ->
                     if (!destroyed) runOnUiThread { if (!destroyed) { iri.noteQuietly(msg); hideNoteLater() } }
                 }
+                conversation.finish(body)
+            } else {
+                conversation.finish(body)
             }
             // keep the rainbow border visible for a moment, then show the finished card
             val wait = 1200L - (SystemClock.uptimeMillis() - started)
@@ -720,13 +912,20 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
         followUp = null
         net.execute {
             val online = Info.isOnline(this)
-            val found = if (online) Info.search("${from.obj} $topic") else null
+            val prompt = "About ${from.obj}: $said"
+            val messages = conversation.begin(prompt)
+            val generated = if (online) aiClient.reply(
+                "object_explanation", messages, memory.contextForAssistant()
+            ) else null
+            val found = if (online && generated == null) Info.search("${from.obj} $topic") else null
             val fact = Knowledge.facts[from.obj]?.text
             val explanation = when {
+                generated != null -> generated.text
                 found != null -> found.second
                 fact != null -> "$fact I can't look up $topic without a connection."
                 else -> "I couldn't find more about ${from.obj} and $topic yet."
             }
+            conversation.finish(explanation)
             followUp = from
             if (!destroyed) runOnUiThread {
                 if (!destroyed) iri.ask(explanation + " Anything else you'd like to know?")
@@ -872,6 +1071,56 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
         }
     }
 
+    private fun toggleSaved(id: Int) {
+        val nearby = placeAnchors.firstOrNull { it.id == id }
+        if (nearby != null) {
+            toggleNearbySaved(nearby)
+            return
+        }
+        val p = pins.firstOrNull { it.id == id } ?: return
+        if (!p.saved) return save(id)
+        storage.execute {
+            val saved = store.all().firstOrNull { it.name.equals(p.name, true) }
+            val removed = saved != null && store.delete(saved)
+            if (destroyed) return@execute
+            if (removed) glView.queueEvent { p.saved = false }
+            runOnUiThread {
+                iri.say(if (removed) "Removed ${p.name} from Memories." else "I couldn't remove that saved card. Please try again.")
+                hideNoteLater()
+            }
+        }
+    }
+
+    private fun toggleNearbySaved(entry: PlaceAnchor) {
+        if (!entry.saved) {
+            storage.execute {
+                val saved = store.add(entry.place.name, nearbyCardBody(entry.place), entry.picture)
+                if (destroyed) return@execute
+                if (saved) glView.queueEvent { entry.saved = true }
+                runOnUiThread {
+                    iri.say(if (saved) assistant.onCardSaved() else "I couldn't save that place card. Please try again.")
+                    hideNoteLater()
+                }
+            }
+        } else {
+            storage.execute {
+                val saved = store.all().firstOrNull { it.name.equals(entry.place.name, true) }
+                val removed = saved != null && store.delete(saved)
+                if (destroyed) return@execute
+                if (removed) glView.queueEvent { entry.saved = false }
+                runOnUiThread {
+                    iri.say(if (removed) "Removed ${entry.place.name} from Memories." else "I couldn't remove that place card.")
+                    hideNoteLater()
+                }
+            }
+        }
+    }
+
+    private fun nearbyCardBody(place: NearbyPlace): String {
+        val distance = if (place.metres < 1000f) "${place.metres.toInt()} metres" else "%.1f kilometres".format(place.metres / 1000f)
+        return "${place.name} is $distance away, within your Explore area."
+    }
+
     /** Iri's commands. Runs on the main thread. */
     private fun heard(said: String) {
         val q = said.lowercase().trim()
@@ -884,12 +1133,35 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
         }
         memory.handle(q)?.let { iri.say(it); return }
         memory.recordQuestion(q)
+        if (Regex("\\b(look (?:closely )?at (?:this|that)(?: object| thing| item)?|analyze this (?:image|photo|picture)|what is in this (?:image|photo|picture)|describe this (?:image|photo|picture)|identify (?:this|that|the) (?:object|thing|item)|what (?:is|'s) (?:this|that)(?: object| thing| item)?|what am i looking at(?: with ai)?|use gemini to identify)\\b")
+                .containsMatchIn(q)) {
+            requestImageAnalysis(q)
+            return
+        }
+        val asksForMemories = Regex("\\b(my|saved|previous|all) cards?\\b|\\bmemories\\b|\\b(how many|count|number of)\\b.*\\bcards?\\b|\\b(?:what|where|which)\\b.*\\b(?:saved|save|remembered)\\b.*\\bcards?\\b|\\b(?:what|where|which)\\b.*\\b(?:save|saved|remember)\\b.*\\babout\\b|\\bcards? about\\b")
+            .containsMatchIn(q)
+        if (asksForMemories) {
+            val countQuestion = Regex("\\b(how many|count|number of)\\b.*\\bcards?\\b").containsMatchIn(q)
+            val query = q.substringAfter(" about ", "").substringBefore(" card")
+                .replace(Regex("\\b(my|saved|previous|all|cards?|memories|what|where|which|did|do|i|have|the|about|for|of)\\b"), " ")
+                .replace(Regex("\\s+"), " ").trim()
+                .takeIf { it.isNotBlank() }
+                ?: q.replace(Regex("\\b(show|find|search|open|me|my|saved|previous|all|cards?|memories|what|where|which|did|do|i|have|the|about|for|of)\\b"), " ")
+                    .replace(Regex("\\s+"), " ").trim()
+            openMemories(if (countQuestion) "" else query)
+            if (countQuestion) {
+                val count = store.all().size
+                iri.say("You have $count saved ${if (count == 1) "card" else "cards"}. I opened Memories for you.")
+            }
+            return
+        }
         if (handleTopicCommand(q)) return
         val appCommand = Regex("\\b(remove|delete|save|remember|clear|dismiss|close|share|open|add (?:a )?(?:topic|interest)|switch to|go back|return to|explore|vision|camera|text|cards?|read text|my cards|saved cards|library)\\b")
             .containsMatchIn(q)
         // General questions should be answered even while the intro, topic entry,
         // or a card follow-up is active. Otherwise those modes consume the utterance.
         if (guide.handle(q)) return
+        AppKnowledge.answer(q)?.let { iri.say(it); return }
         if (changingTopic && !appCommand) {
             changingTopic = false
             val topic = q.trim().trimEnd('.', '!', '?')
@@ -898,9 +1170,9 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
         }
         if (addingTopic && !appCommand) {
             addingTopic = false
-            val negative = Regex("\\b(no|nothing|nope|stop|that's all|done|enough|cancel)\\b").containsMatchIn(q)
+            val negative = topicDone(q)
             val question = Regex("^(what|how|why|who|when|where|show|find|tell)\\b").containsMatchIn(q)
-            if (negative) { iri.say("Okay. Touch anything around you to explore it."); return }
+            if (negative) { iri.say("Sounds good. We'll keep your current topics. Touch anything you'd like to explore."); return }
             if (!question && q.isNotBlank()) {
                 val topic = q.replace(Regex("^(i like|i love|i'm interested in|i am interested in|add|about|also|and)\\s+"), "").trim()
                 if (topic.isNotEmpty()) {
@@ -913,7 +1185,7 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
         }
         if (hud.intro.active) {
             val skipTopics = Regex("\\b(skip topics|no topics|skip topic selection)\\b").containsMatchIn(q)
-            val startExploring = Regex("\\b(start exploring|begin exploring|let's explore|lets explore)\\b").containsMatchIn(q)
+            val startExploring = topicDone(q) || Regex("\\b(start exploring|begin exploring|let's explore|lets explore|let's move(?: on)?|lets move(?: on)?|move on|go ahead|continue)\\b").containsMatchIn(q)
             if (skipTopics || startExploring) {
                 hud.intro.startFromVoice(skipTopics)
                 hud.invalidate()
@@ -921,13 +1193,13 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
             }
             hud.intro.selectFromVoice(q)?.let { topic ->
                 hud.invalidate()
-                iri.say("$topic selected. Say another topic, or say start exploring. You can also say skip topics.")
+                iri.say("$topic selected. Say another topic, or say ‘let's move on’ or ‘start exploring’ when you're ready.")
                 return
             }
         }
         val waitingOn = followUp
         if (waitingOn != null && !appCommand) {
-            val done = Regex("\\b(no|nothing|nope|stop|that's all|that is all|done|enough|cancel)\\b")
+            val done = Regex("\\b(no|nothing|nope|stop|that's all|that is all|done|enough|cancel|i'm okay with it|i am okay with it|i'm good|i am good|let's move|lets move|move on|go ahead|continue)\\b")
             followUp = null
             if (done.containsMatchIn(q)) { iri.say("Okay. Touch anything else you'd like to explore."); return }
             if (pins.contains(waitingOn) && !Regex("\\b(save|remember|remove|delete|close|clear|dismiss|share|explore|vision|text|my cards?)\\b").containsMatchIn(q)) {
@@ -978,7 +1250,7 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
             has("yes", "sure", "okay", "tell me more", "how does it work", "explain it", "explore it") &&
                 assistant.lastSpotted != null -> {
                 val topic = assistant.lastSpotted!!
-                answer(topic, "")
+                answer(topic, "", q)
             }
             has("save", "remember") -> glView.queueEvent {
                 val p = targetPin(q)
@@ -991,18 +1263,12 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
             has("my card", "saved", "find", "search") -> {
                 val topic = q.replace(Regex("\\b(show|find|search|open|me|my|saved|cards?|about|for|of|the)\\b"), " ")
                     .trim().replace(Regex(" +"), " ")
-                val n = store.search(topic).size
-                wallQuery = topic
-                hud.switchTo(Mode.CARDS)
-                iri.say(if (n == 1) "I found one card." else "I found $n cards.")
+                openMemories(topic)
             }
-            has("cards", "library") -> {
-                hud.switchTo(Mode.CARDS)
-                iri.say("Here are your saved cards.")
-            }
-            has("explore") -> hud.switchTo(Mode.EXPLORE).also {
-                iri.say(assistant.onModeChanged(Mode.EXPLORE, store.all().size))
-            }
+            has("cards", "library", "memories") -> openMemories()
+            has("settings") -> navigate(NavTab.SETTINGS)
+            has("discover") -> navigate(NavTab.DISCOVER)
+            has("explore") -> navigate(NavTab.EXPLORE)
             has("text", "read text", "read this") -> hud.switchTo(Mode.TEXT).also {
                 iri.say(assistant.onModeChanged(Mode.TEXT, store.all().size))
             }
@@ -1017,16 +1283,21 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
                 val names = seen
                 if (names.isEmpty()) iri.say("I don't recognise anything yet. Show me something closer.")
                 else {
-                    answer(names.first(), "I see ${Assistant.withArticle(names.first())}. ")
+                    answer(names.first(), "I see ${Assistant.withArticle(names.first())}. ", q)
                 }
             }
             else -> {
                 val topic = q.replace(Regex("^(what is|what's|what are|who is|who was|tell me about|explain|define)\\s+"), "")
                     .removePrefix("a ").removePrefix("an ").removePrefix("the ").trim()
-                if (topic.isEmpty()) iri.say("Yes? Ask me about something.") else answer(topic, "")
+                if (topic.isEmpty()) iri.say("Yes? Ask me about something.") else answer(topic, "", q)
             }
         }
     }
+
+    private fun topicDone(q: String): Boolean = Regex(
+        "^(?:no|nope|nothing|stop|cancel)$|^(?:i am |i'm )?(?:okay|ok|good|fine)(?: with it| with that| now)?$|" +
+            "\\b(that's all|that is all|that's good|that is good|sounds good|no more topics|done|enough|let's move(?: on)?|lets move(?: on)?|let us move(?: on)?|move on|go ahead|continue|start exploring|begin exploring|let's explore|lets explore)\\b"
+    ).containsMatchIn(q.trim().trimEnd('.', '!', '?', ','))
 
     /** Handles explicit topic changes at any point in the voice conversation. */
     private fun handleTopicCommand(q: String): Boolean {
@@ -1098,16 +1369,279 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
         iri.say("Changed your topic to $name.")
     }
 
-    private fun answer(topic: String, lead: String) {
+    private fun answer(topic: String, lead: String, question: String = topic) {
         net.execute {
             if (destroyed) return@execute
             val online = Info.isOnline(this)
-            val remote = if (online) Info.online(topic)?.second else null
-            val reply = remote
+            val messages = conversation.begin(question)
+            val task = if (question.length <= 90 && Regex("\\b(quick|brief|short answer|in one sentence|simply|just tell me)\\b")
+                    .containsMatchIn(question.lowercase())) "fast_chat" else "conversation"
+            val generated = if (online) aiClient.reply(
+                task, messages, memory.contextForAssistant()
+            ) else null
+            val remote = if (online && generated == null) {
+                Info.search(question)?.second ?: Info.search(topic)?.second ?: Info.online(topic)?.second
+            } else null
+            val reply = generated?.text ?: remote
                 ?: Knowledge.facts[topic]?.text
                 ?: store.search(topic).firstOrNull()?.let { spoken(it.body) }
-                ?: if (!online) "I'm offline, but my vision is still working." else "I couldn't find that yet."
+                ?: if (!online) "I don't have a reliable answer stored for that while we're offline. I can still recognize objects, explain built-in facts, and open your saved cards."
+                else "I don't have a reliable answer for that yet. Try asking in a different way, or ask me about an object or a place."
+            conversation.finish(reply)
             if (!destroyed) runOnUiThread { if (!destroyed) iri.say(lead + reply) }
+        }
+    }
+
+    /** Sends only a user-approved, tapped-object crop; live camera frames are never uploaded. */
+    private fun requestImageAnalysis(question: String) {
+        if (!aiClient.isConfigured) {
+            iri.say("Gemini image analysis isn't connected yet. Open Settings to add the secure AI gateway; my on-device object recognition still works.")
+            return
+        }
+        val selected = pins.firstOrNull { it.id == hud.focusedId && it.picture != null }
+            ?: pins.lastOrNull { it.picture != null }
+        if (selected == null) {
+            iri.say("Tap an object first so I know which crop you want me to inspect.")
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Send this crop to Iri?")
+            .setMessage("Only the selected image crop of the ${selected.name} will be sent to the configured AI service. The live camera view will not be sent.")
+            .setNegativeButton("Cancel") { _, _ -> iri.say("Okay. The image stays on your phone.") }
+            .setPositiveButton("Send crop") { _, _ ->
+                val image = selected.picture ?: return@setPositiveButton
+                net.execute {
+                    val userText = "${question.trim()}. The selected object was detected as ${selected.name}."
+                    val messages = conversation.begin(userText)
+                    val result = aiClient.reply(
+                        "image_understanding", messages, memory.contextForAssistant(), image
+                    )
+                    val reply = result?.text ?: Knowledge.facts[selected.name]?.text
+                        ?: "I couldn't reach image analysis just now. I haven't changed your card."
+                    conversation.finish(reply)
+                    if (!destroyed) runOnUiThread { if (!destroyed) iri.say(reply) }
+                }
+            }
+            .show()
+    }
+
+    /** Anchors nearby GPS results into a compact AR view aligned to the phone at placement time. */
+    private fun placeNearbyAnchors(frame: Frame, result: NearbySearchResult) {
+        placeAnchors.forEach { it.anchor.detach(); it.cardAnchor?.detach() }
+        placeAnchors.clear()
+        exploreMapAnchors.forEach { it.detach() }
+        exploreMapAnchors.clear()
+        selectedPlaceCardId = null
+        nextPlaceCardId = -100_000
+        val camera = frame.camera
+        if (camera.trackingState != TrackingState.TRACKING || result.places.isEmpty()) return
+        val cameraPose = camera.pose
+        val planeHit = frame.hitTest(width * 0.5f, height * 0.78f).firstOrNull { hit ->
+            val plane = hit.trackable as? Plane
+            plane?.trackingState == TrackingState.TRACKING &&
+                plane.type == Plane.Type.HORIZONTAL_UPWARD_FACING && plane.isPoseInPolygon(hit.hitPose)
+        }
+        val anchoredExplorePose = explorePromptAnchor?.takeIf { it.trackingState == TrackingState.TRACKING }?.pose
+        // Resolve the map on the plane the camera sees when results arrive. The prompt
+        // anchor can be behind the user by then, leaving both the map and cards off-screen.
+        val pose = planeHit?.hitPose ?: anchoredExplorePose ?: cameraPose
+        var rightX = pose.xAxis[0]
+        var rightZ = pose.xAxis[2]
+        var forwardX = -pose.zAxis[0]
+        var forwardZ = -pose.zAxis[2]
+        val rightLength = hypot(rightX, rightZ).coerceAtLeast(0.001f)
+        val forwardLength = hypot(forwardX, forwardZ).coerceAtLeast(0.001f)
+        rightX /= rightLength; rightZ /= rightLength
+        forwardX /= forwardLength; forwardZ /= forwardLength
+
+        val deltas = result.places.map { place ->
+            val north = ((place.latitude - result.latitude) * 111_132.0).toFloat()
+            val east = ((place.longitude - result.longitude) * 111_320.0 *
+                kotlin.math.cos(Math.toRadians(result.latitude))).toFloat()
+            place to (east to north)
+        }
+        // The map square covers the requested search radius in every direction.
+        val mapHalf = 0.48f
+        val radiusMeters = result.radiusMeters.coerceAtLeast(1000)
+        val scale = mapHalf / radiusMeters.toFloat()
+        val centerX = pose.tx()
+        val centerZ = pose.tz()
+        val centerY = pose.ty() + if (anchoredExplorePose != null || planeHit != null) 0.012f else 0f
+        val mapCorners = listOf(
+            -mapHalf to mapHalf, mapHalf to mapHalf,
+            mapHalf to -mapHalf, -mapHalf to -mapHalf
+        )
+        mapCorners.forEach { (east, north) ->
+            val x = centerX + rightX * east + forwardX * north
+            val z = centerZ + rightZ * east + forwardZ * north
+            try {
+                session?.createAnchor(Pose.makeTranslation(x, centerY, z))?.let { exploreMapAnchors += it }
+            } catch (e: Exception) {
+                Log.w("IRIS", "Couldn't anchor Explore map surface", e)
+            }
+        }
+        NearbyMapTexture.load(this, result.latitude, result.longitude, radiusMeters) { bitmap ->
+            if (!destroyed && placeAnchors.isNotEmpty()) {
+                exploreMapBitmap = bitmap
+                hud.invalidate()
+            } else if (!bitmap.isRecycled) bitmap.recycle()
+        }
+        deltas.forEachIndexed { index, (place, delta) ->
+            val east = (delta.first * scale).coerceIn(-mapHalf, mapHalf)
+            val north = (delta.second * scale).coerceIn(-mapHalf, mapHalf)
+            val x = centerX + rightX * east + forwardX * north
+            val z = centerZ + rightZ * east + forwardZ * north
+            try {
+                val anchor = session?.createAnchor(Pose.makeTranslation(x, centerY, z)) ?: return@forEachIndexed
+                val entry = PlaceAnchor(nextPlaceCardId--, place, anchor)
+                entry.saved = store.all().any { it.name.equals(place.name, true) }
+                placeAnchors += entry
+            } catch (e: Exception) {
+                Log.w("IRIS", "Couldn't anchor nearby place ${place.name}", e)
+            }
+        }
+
+        placeAnchors.sortedBy { it.place.metres }.firstOrNull()?.let { selectedPlaceCardId = it.id }
+        placeAnchors.forEach { entry -> entry.place.imageUrl?.let { loadNearbyCardPhoto(entry, it) } }
+        positionNearbyCards()
+        explorePromptActive = false
+        explorePromptAnchor?.detach()
+        explorePromptAnchor = null
+    }
+
+    /** Keep three nearby cards in a tidy row over the anchored map; swipes advance the window. */
+    private fun positionNearbyCards() {
+        val ordered = placeAnchors.sortedBy { it.place.metres }
+        if (ordered.isEmpty() || exploreMapAnchors.size != 4) return
+        val visible = nearbyCardSlots(ordered)
+        val corners = exploreMapAnchors.map { it.pose }
+        val centerX = corners.sumOf { it.tx().toDouble() }.toFloat() / 4f
+        val centerY = corners.sumOf { it.ty().toDouble() }.toFloat() / 4f + 0.8f
+        val centerZ = corners.sumOf { it.tz().toDouble() }.toFloat() / 4f
+        val rightX = corners[1].tx() - corners[0].tx()
+        val rightZ = corners[1].tz() - corners[0].tz()
+        val rightLength = hypot(rightX, rightZ).coerceAtLeast(0.001f)
+        val ux = rightX / rightLength
+        val uz = rightZ / rightLength
+        placeAnchors.forEach { entry ->
+            entry.cardAnchor?.detach()
+            entry.cardAnchor = null
+        }
+        visible.forEach { (entry, slot) ->
+            val offset = slot * 0.46f
+            try {
+                entry.cardAnchor = session?.createAnchor(Pose.makeTranslation(
+                    centerX + ux * offset, centerY, centerZ + uz * offset
+                ))
+            } catch (e: Exception) {
+                Log.w("IRIS", "Couldn't position Explore card for ${entry.place.name}", e)
+            }
+        }
+    }
+
+    private fun nearbyCardSlots(ordered: List<PlaceAnchor>): List<Pair<PlaceAnchor, Float>> {
+        if (ordered.isEmpty()) return emptyList()
+        val current = ordered.indexOfFirst { it.id == selectedPlaceCardId }.let { if (it < 0) 0 else it }
+        return when (ordered.size) {
+            1 -> listOf(ordered[current] to 0f)
+            2 -> listOf(ordered[(current + 1) % 2] to -0.5f, ordered[current] to 0f)
+            else -> listOf(
+                ordered[(current - 1 + ordered.size) % ordered.size] to -1f,
+                ordered[current] to 0f,
+                ordered[(current + 1) % ordered.size] to 1f
+            )
+        }
+    }
+
+    private fun advanceNearbyCards(direction: Int) {
+        val ordered = placeAnchors.sortedBy { it.place.metres }
+        if (ordered.size < 2) return
+        val current = ordered.indexOfFirst { it.id == selectedPlaceCardId }.let { if (it < 0) 0 else it }
+        selectedPlaceCardId = ordered[(current + direction + ordered.size) % ordered.size].id
+        positionNearbyCards()
+        runOnUiThread { if (!destroyed) hud.focusCard(selectedPlaceCardId ?: -1) }
+    }
+
+    private fun loadNearbyCardPhoto(entry: PlaceAnchor, url: String) {
+        entry.loading = true
+        placePhotoLoader.execute {
+            try {
+                val dir = File(filesDir, "nearby_place_images").apply { mkdirs() }
+                val file = File(dir, "${Integer.toHexString(url.hashCode())}.img")
+                val bitmap = if (file.isFile) BitmapFactory.decodeFile(file.absolutePath) else {
+                    val connection = URL(url).openConnection() as HttpURLConnection
+                    try {
+                        connection.connectTimeout = 8000
+                        connection.readTimeout = 12000
+                        connection.setRequestProperty("User-Agent", "IRIS Android app (https://github.com/Radit-Raian/Iris)")
+                        if (connection.responseCode !in 200..299) null else connection.inputStream.use {
+                            BitmapFactory.decodeStream(it)
+                        }
+                    } finally { connection.disconnect() }
+                }
+                if (bitmap != null) {
+                    entry.picture = bitmap
+                    if (!file.exists()) file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 88, it) }
+                }
+            } catch (e: Exception) {
+                Log.w("IRIS", "Couldn't load mapped image for ${entry.place.name}", e)
+            } finally {
+                entry.loading = false
+            }
+        }
+    }
+
+    private fun projectNearbyPlaces(camera: Camera): List<NearbyMarker> {
+        val matrix = viewProjection(camera)
+        return placeAnchors.mapNotNull { entry ->
+            if (entry.anchor.trackingState != TrackingState.TRACKING) return@mapNotNull null
+            val pose = entry.anchor.pose
+            val clip = FloatArray(4)
+            GlMatrix.multiplyMV(clip, 0, matrix, 0, floatArrayOf(pose.tx(), pose.ty(), pose.tz(), 1f), 0)
+            if (clip[3] <= 0.05f) return@mapNotNull null
+            val place = entry.place
+            val distance = if (place.metres < 1000f) "${place.metres.toInt()} m" else "%.1f km".format(place.metres / 1000f)
+            NearbyMarker(
+                "${entry.id}:${place.name}", place.name, distance,
+                (clip[0] / clip[3] + 1f) / 2f * width,
+                (1f - clip[1] / clip[3]) / 2f * height
+            )
+        }
+    }
+
+    private fun projectNearbyCards(camera: Camera): List<Card> {
+        val matrix = viewProjection(camera)
+        val projection = FloatArray(16)
+        camera.getProjectionMatrix(projection, 0, 0.1f, 100f)
+        val eye = camera.pose
+        val byDistance = placeAnchors.sortedBy { it.place.metres }
+        return nearbyCardSlots(byDistance).mapNotNull { (entry, _) ->
+            val anchor = entry.cardAnchor ?: return@mapNotNull null
+            if (anchor.trackingState != TrackingState.TRACKING) return@mapNotNull null
+            val pose = anchor.pose
+            val clip = FloatArray(4)
+            GlMatrix.multiplyMV(clip, 0, matrix, 0, floatArrayOf(pose.tx(), pose.ty(), pose.tz(), 1f), 0)
+            if (clip[3] <= 0.05f) return@mapNotNull null
+            val dx = pose.tx() - eye.tx()
+            val dy = pose.ty() - eye.ty()
+            val dz = pose.tz() - eye.tz()
+            val metres = sqrt(dx * dx + dy * dy + dz * dz).coerceAtLeast(0.1f)
+            val place = entry.place
+            Card(
+                entry.id,
+                (clip[0] / clip[3] + 1f) / 2f * width,
+                (1f - clip[1] / clip[3]) / 2f * height,
+                metres,
+                place.name,
+                nearbyCardBody(place),
+                0.42f * projection[0] * width / 2f / metres,
+                0.62f * projection[5] * height / 2f / metres,
+                entry.saved,
+                entry.picture,
+                entry.loading,
+                place.name,
+                "Explore"
+            )
         }
     }
 
@@ -1153,6 +1687,16 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
     }
 
     private fun close(id: Int) {
+        val place = placeAnchors.firstOrNull { it.id == id }
+        if (place != null) {
+            place.anchor.detach()
+            place.cardAnchor?.detach()
+            placeAnchors.remove(place)
+            if (selectedPlaceCardId == id) selectedPlaceCardId =
+                placeAnchors.sortedBy { it.place.metres }.firstOrNull()?.id
+            positionNearbyCards()
+            return
+        }
         val p = pins.firstOrNull { it.id == id } ?: return
         closed[p.name] = SystemClock.uptimeMillis()
         p.anchor.detach()
@@ -1173,6 +1717,16 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
 
     private fun clear() {
         pins.forEach { it.anchor.detach() }
+        placeAnchors.forEach { it.anchor.detach(); it.cardAnchor?.detach() }
+        placeAnchors.clear()
+        exploreMapAnchors.forEach { it.detach() }
+        exploreMapAnchors.clear()
+        exploreMapBitmap = null
+        explorePromptActive = false
+        explorePromptAnchor?.detach()
+        explorePromptAnchor = null
+        selectedPlaceCardId = null
+        pendingNearbySearch = null
         pins.clear(); closed.clear(); boxes = emptyList(); results = null; wall = null
         hasPins = false
         if (!worker.isShutdown) {

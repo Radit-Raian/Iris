@@ -139,6 +139,27 @@ object PipelineVerification {
         println("PASS [SwipeDetector]: direction, cooldown, reset and vertical rejection verified")
     }
 
+    private fun verifyDistanceParser() {
+        // Explicit units: any user-named distance, not a preset 3/5/10 list.
+        check(DistanceParser.parse("5 kilometres", allowBare = false) == 5_000)
+        check(DistanceParser.parse("search 7 km", allowBare = false) == 7_000)
+        check(DistanceParser.parse("2.5 kilometres", allowBare = false) == 2_500)
+        check(DistanceParser.parse("two point five kilometres", allowBare = false) == 2_500)
+        check(DistanceParser.parse("five kilometres", allowBare = false) == 5_000) { "word distance" }
+        check(DistanceParser.parse("seventeen kilometres", allowBare = false) == 17_000) { "seventeen must not parse as seven" }
+        check(DistanceParser.parse("500 metres", allowBare = false) == 500)
+        check(DistanceParser.parse("1500 m", allowBare = false) == 1_500)
+        check(DistanceParser.parse("yes, 12 kilometres please", allowBare = false) == 12_000)
+        // Bare answers only count right after Iri asks "how far?".
+        check(DistanceParser.parse("5", allowBare = true) == 5_000) { "bare 5 reads as kilometres" }
+        check(DistanceParser.parse("500", allowBare = true) == 500) { "bare 500 reads as metres" }
+        check(DistanceParser.parse("five", allowBare = true) == 5_000) { "bare word distance" }
+        check(DistanceParser.parse("5", allowBare = false) == null) { "bare number rejected without unit or prompt" }
+        check(DistanceParser.parse("yes please", allowBare = true) == null) { "no distance spoken" }
+        check(DistanceParser.parse("no wider search", allowBare = false) == null) { "decline carries no distance" }
+        println("PASS [DistanceParser]: explicit, word, decimal and bare wider-search distances verified")
+    }
+
     private fun runBenchmark() {
         val w = 640
         val h = 480
@@ -195,6 +216,7 @@ object PipelineVerification {
         verifyFramePool()
         verifyKnowledgeAndFormulas()
         verifySwipeDetector()
+        verifyDistanceParser()
         runBenchmark()
     }
 }
