@@ -38,6 +38,7 @@ class Iri(
         }
         voice.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(id: String?) = set(IriView.State.SPEAKING)
+<<<<<<< HEAD
             override fun onDone(id: String?) {
                 set(IriView.State.IDLE)
                 if (id != null && id == askedId) {
@@ -48,6 +49,9 @@ class Iri(
                     }
                 }
             }
+=======
+            override fun onDone(id: String?) = set(IriView.State.IDLE)
+>>>>>>> origin/main
             @Deprecated("Deprecated in Java")
             override fun onError(id: String?) = set(IriView.State.IDLE)
         })
@@ -119,6 +123,7 @@ class Iri(
         else waiting = text
     }
 
+<<<<<<< HEAD
     private var askId = 0
     private var askedId: String? = null
 
@@ -133,6 +138,8 @@ class Iri(
         voice.speak(text, TextToSpeech.QUEUE_FLUSH, null, id)
     }
 
+=======
+>>>>>>> origin/main
     fun noteQuietly(text: String) {
         if (closed) return
         show("Iri: $text")

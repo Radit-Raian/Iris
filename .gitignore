@@ -1,6 +1,9 @@
 # Gradle
 .gradle/
+<<<<<<< HEAD
 .kotlin/
+=======
+>>>>>>> origin/main
 **/build/
 
 # Local configuration

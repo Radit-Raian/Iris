@@ -16,7 +16,10 @@ import android.os.SystemClock
 import android.speech.RecognizerIntent
 import android.util.Log
 import android.view.Gravity
+<<<<<<< HEAD
 import android.view.View
+=======
+>>>>>>> origin/main
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
@@ -59,9 +62,12 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
     /** A card pinned to a point in the real world. */
     private class Pin(val id: Int, val name: String, var anchor: Anchor) {
         var picture: Bitmap? = null
+<<<<<<< HEAD
         var obj = ""                      // what was tapped, e.g. "clock"
         @Volatile var topic = ""          // second keyword from the follow-up, e.g. "ticking"
         @Volatile var loading = true      // rainbow border until the explanation is ready
+=======
+>>>>>>> origin/main
         var saved = false
         var widthM = 0.1f     // real size of the object, in metres
         var heightM = 0.1f
@@ -147,8 +153,12 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
     private var wall: List<Spot>? = null        // GL thread only
     @Volatile private var wallQuery = ""
     private var nextId = 0
+<<<<<<< HEAD
     private class PendingPick(val box: Box, val screenX: Float, val screenY: Float)
     private var pickAt: PendingPick? = null
+=======
+    private var pickAt: Box? = null
+>>>>>>> origin/main
     @Volatile private var destroyed = false
 
     private val askCamera =
@@ -168,8 +178,13 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
         val root = FrameLayout(this)
         root.addView(glView)
         root.addView(hud)
+<<<<<<< HEAD
         val face = IriView(this)
         face.visibility = View.INVISIBLE   // frame 1: nothing but the camera
+=======
+        root.fitsSystemWindows = true
+        val face = IriView(this)
+>>>>>>> origin/main
         val dp = resources.displayMetrics.density
         root.addView(
             face,
@@ -178,6 +193,7 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
             }
         )
         root.setBackgroundColor(Theme.ink)
+<<<<<<< HEAD
         window.statusBarColor = Color.TRANSPARENT
         window.navigationBarColor = Color.TRANSPARENT
         @Suppress("DEPRECATION")
@@ -189,6 +205,13 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
         setContentView(root)
         store = CardStore(this)
         iri = Iri(this, face, { hud.note(it); hideNoteLater(maxOf(9000L, it.length * 70L + 5000L)) }, { heard(it) }) {
+=======
+        window.statusBarColor = Theme.ink
+        window.navigationBarColor = Theme.ink
+        setContentView(root)
+        store = CardStore(this)
+        iri = Iri(this, face, { hud.note(it); hideNoteLater() }, { heard(it) }) {
+>>>>>>> origin/main
             try {
                 voicePopup.launch(
                     Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
@@ -246,9 +269,13 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
             iri.noteQuietly(assistant.onModeChanged(m, count))
             hideNoteLater()
         }
+<<<<<<< HEAD
         hud.onPick = { box, x, y -> glView.queueEvent { pickAt = PendingPick(box, x, y) } }
         hud.onTopics = { list -> interests = list; suggest() }
         hud.onAddTopic = { addingTopic = true; askAloud("What else are you curious about?") }
+=======
+        hud.onPick = { box -> glView.queueEvent { pickAt = box } }
+>>>>>>> origin/main
         hud.onClose = { id -> glView.queueEvent { close(id) } }
 
         registerConnectivityMonitor()
@@ -318,8 +345,11 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
                 val config = Config(s)
                 config.updateMode = Config.UpdateMode.LATEST_CAMERA_IMAGE
                 config.focusMode = Config.FocusMode.AUTO
+<<<<<<< HEAD
                 // Door and wall cards need ARCore to track vertical surfaces in the room.
                 config.planeFindingMode = Config.PlaneFindingMode.HORIZONTAL_AND_VERTICAL
+=======
+>>>>>>> origin/main
                 if (s.isDepthModeSupported(Config.DepthMode.AUTOMATIC)) {
                     config.depthMode = Config.DepthMode.AUTOMATIC
                 }
@@ -422,8 +452,13 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
             val tiles = if (mode == Mode.CARDS && tracking) projectWall(camera) else emptyList()
             pickAt?.let {
                 if (tracking) {
+<<<<<<< HEAD
                     closed.remove(it.box.name)
                     pin(frame, it.box, it.screenX, it.screenY)
+=======
+                    closed.remove(it.name)
+                    pin(frame, it)
+>>>>>>> origin/main
                 }
                 pickAt = null
             }
@@ -590,8 +625,16 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
         if (mode == Mode.EXPLORE && tracking) {
             boxes.forEach { box ->
                 val existing = pins.firstOrNull { it.name == box.name }
+<<<<<<< HEAD
                 if (existing != null) refit(frame, existing, box)
                 // Cards are only made when the user touches an object (see pickAt).
+=======
+                if (existing != null) {
+                    refit(frame, existing, box)
+                } else if (!box.inferred && !handSeen && box.name != "person" && box.score >= 0.42f) {
+                    pin(frame, box)
+                }
+>>>>>>> origin/main
             }
         }
 
@@ -614,12 +657,17 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
         }
     }
 
+<<<<<<< HEAD
     private fun pin(frame: Frame, box: Box, screenX: Float, screenY: Float) {
+=======
+    private fun pin(frame: Frame, box: Box) {
+>>>>>>> origin/main
         if (destroyed || box.inferred) return
         val now = SystemClock.uptimeMillis()
         if (pins.any { it.name == box.name }) return
         // After dismissing a card, wait before showing the same object again automatically
         if (mode == Mode.EXPLORE && now - (closed[box.name] ?: -20000L) < 15000) return
+<<<<<<< HEAD
         // Resolve the user's actual tap in this frame, then keep the resulting ARCore anchor
         // in world space for the lifetime of the card.
         val hit = frame.hitTest(screenX, screenY).firstOrNull() ?: return
@@ -628,16 +676,26 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
         val body = Info.offline(box.name).second
         p.obj = box.name
         p.topic = Interests.topicFor(interests, box.name)   // e.g. clock -> Space, if you picked Space
+=======
+        val hit = frame.hitTest(box.rect.centerX(), box.rect.centerY()).firstOrNull() ?: return
+        if (pins.size >= MAX_PINNED_CARDS) pins.removeAt(0).anchor.detach()
+        val p = Pin(nextId++, box.name, hit.createAnchor())
+        val body = Info.offline(box.name).second
+>>>>>>> origin/main
         p.title = box.name.uppercase()
         p.body = "$body\n$title"
         measure(frame.camera, p, box.rect, hit.distance)
         p.picture = box.picture
         pins.add(p)
+<<<<<<< HEAD
         val started = SystemClock.uptimeMillis()
+=======
+>>>>>>> origin/main
         net.execute {
             if (destroyed) return@execute
             val online = if (Info.isOnline(this)) Info.online(box.name) else null
             if (destroyed) return@execute
+<<<<<<< HEAD
             if (online != null) {
                 p.body = "${online.second}\n${online.first}"
             } else if (!Info.isOnline(this)) {
@@ -708,6 +766,15 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
             if (!destroyed) runOnUiThread {
                 if (!destroyed) iri.ask(explanation + " Anything else you'd like to know?")
             }
+=======
+            if (online != null && !destroyed) {
+                p.body = "${online.second}\n${online.first}"
+            } else if (!Info.isOnline(this)) {
+                assistant.connectivityUpdate(false)?.let { msg ->
+                    if (!destroyed) runOnUiThread { if (!destroyed) { iri.say(msg); hideNoteLater() } }
+                }
+            }
+>>>>>>> origin/main
         }
     }
 
@@ -786,9 +853,25 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
         }
     }
 
+<<<<<<< HEAD
     /** Refreshes the original size estimate without ever moving the world anchor. */
     private fun refit(frame: Frame, p: Pin, box: Box) {
         val hit = frame.hitTest(box.rect.centerX(), box.rect.centerY()).firstOrNull() ?: return
+=======
+    /** Corrects a card using the newest detection of the same object. */
+    private fun refit(frame: Frame, p: Pin, box: Box) {
+        val hit = frame.hitTest(box.rect.centerX(), box.rect.centerY()).firstOrNull() ?: return
+        val old = p.anchor.pose
+        val next = hit.hitPose
+        val dx = old.tx() - next.tx()
+        val dy = old.ty() - next.ty()
+        val dz = old.tz() - next.tz()
+        val movement = sqrt(dx * dx + dy * dy + dz * dz)
+        if (p.anchor.trackingState != TrackingState.TRACKING || movement > 0.22f) {
+            p.anchor.detach()
+            p.anchor = hit.createAnchor()
+        }
+>>>>>>> origin/main
         measure(frame.camera, p, box.rect, hit.distance)
     }
 
@@ -802,9 +885,15 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
 
     private val hideNote = Runnable { hud.note(null) }
 
+<<<<<<< HEAD
     private fun hideNoteLater(ms: Long = 9000) {
         hud.removeCallbacks(hideNote)
         hud.postDelayed(hideNote, ms)
+=======
+    private fun hideNoteLater() {
+        hud.removeCallbacks(hideNote)
+        hud.postDelayed(hideNote, 9000)
+>>>>>>> origin/main
     }
 
     /** Removes the source tag before reading aloud. */
@@ -826,6 +915,7 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
     /** Iri's commands. Runs on the main thread. */
     private fun heard(said: String) {
         val q = said.lowercase().trim().removePrefix("hey ").removePrefix("iri").trim()
+<<<<<<< HEAD
         if (addingTopic) {
             addingTopic = false
             val negative = Regex("\\b(no|nothing|nope|stop|that's all|done|enough|cancel)\\b").containsMatchIn(q)
@@ -850,6 +940,8 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
                 followUpCard(waitingOn, q); return
             }
         }
+=======
+>>>>>>> origin/main
         if (guide.handle(q)) return
         // Whole words only, so "bread" does not trigger "read"
         fun has(vararg w: String) = w.any { Regex("\\b${it}s?\\b").containsMatchIn(q) }
@@ -997,7 +1089,11 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
                 metres, p.title, p.body,
                 p.widthM * proj[0] * width / 2 / metres,
                 p.heightM * proj[5] * height / 2 / metres,
+<<<<<<< HEAD
                 p.saved, p.picture, p.loading, p.obj, p.topic
+=======
+                p.saved
+>>>>>>> origin/main
             )
             p.lastCard = card
             card

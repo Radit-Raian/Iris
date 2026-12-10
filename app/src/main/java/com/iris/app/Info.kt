@@ -60,6 +60,7 @@ object Info {
             (f?.text ?: "My vision recognizes this as a $name, though I don't have offline notes for it yet.")
     }
 
+<<<<<<< HEAD
     /** Finds the best Wikipedia article for a phrase such as "clock ticking". */
     fun search(query: String): Pair<String, String>? {
         var connection: HttpURLConnection? = null
@@ -78,6 +79,8 @@ object Info {
         }
     }
 
+=======
+>>>>>>> origin/main
     fun online(name: String): Pair<String, String>? {
         val article = articles[name] ?: name.replaceFirstChar { it.uppercase() }
         val path = URLEncoder.encode(article.replace(' ', '_'), "UTF-8")
