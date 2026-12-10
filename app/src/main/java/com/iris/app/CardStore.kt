@@ -1,0 +1,81 @@
+package com.iris.app
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.util.AtomicFile
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+
+data class Saved(val id: Long, val name: String, val body: String, val image: String)
+
+/** Saved cards, kept on the phone as a JSON file plus small pictures. */
+class CardStore(context: Context) {
+    private val folder = File(context.filesDir, "cards").apply { mkdirs() }
+    private val index = File(folder, "cards.json")
+    private val atomicIndex = AtomicFile(index)
+
+    @Synchronized
+    fun all(): List<Saved> = try {
+        val a = JSONArray(atomicIndex.openRead().bufferedReader().use { it.readText() })
+        (0 until a.length()).map { a.getJSONObject(it) }.map {
+            Saved(it.getLong("id"), it.getString("name"), it.getString("body"), it.getString("image"))
+        }
+    } catch (e: Exception) {
+        emptyList()
+    }
+
+    @Synchronized
+    fun add(name: String, body: String, picture: Bitmap?): Boolean {
+        val old = all()
+        val id = maxOf(System.currentTimeMillis(), (old.maxOfOrNull { it.id } ?: 0L) + 1L)
+        var path = ""
+        if (picture != null) {
+            val f = File(folder, "$id.jpg")
+            val ok = try { f.outputStream().use { picture.compress(Bitmap.CompressFormat.JPEG, 85, it) } }
+            catch (_: Exception) { false }
+            if (ok) path = f.absolutePath else f.delete()
+        }
+        val replaced = old.filter { it.name == name }
+        val updated = listOf(Saved(id, name, body, path)) + old.filter { it.name != name }
+        val saved = write(updated)
+        if (saved) replaced.forEach { if (it.image != path) File(it.image).delete() }
+        else if (path.isNotEmpty()) File(path).delete()
+        return saved
+    }
+
+    @Synchronized
+    fun delete(card: Saved) {
+        if (write(all().filter { it.id != card.id })) File(card.image).delete()
+    }
+
+    /** Every word must appear in the name or the text. */
+    fun search(query: String): List<Saved> {
+        val words = query.lowercase().split(" ").filter { it.isNotBlank() }
+        return all().filter { c ->
+            val text = "${c.name} ${c.body}".lowercase()
+            words.all { it in text }
+        }
+    }
+
+    private fun write(cards: List<Saved>): Boolean {
+        val a = JSONArray()
+        cards.forEach {
+            a.put(JSONObject().put("id", it.id).put("name", it.name)
+                .put("body", it.body).put("image", it.image))
+        }
+        return try {
+            val out = atomicIndex.startWrite()
+            try {
+                out.write(a.toString().toByteArray(Charsets.UTF_8))
+                atomicIndex.finishWrite(out)
+            } catch (e: Exception) {
+                atomicIndex.failWrite(out)
+                throw e
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+}
