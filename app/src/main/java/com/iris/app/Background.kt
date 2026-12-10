@@ -10,6 +10,8 @@ import java.nio.FloatBuffer
 
 /** Draws the ARCore camera picture behind everything else. */
 class Background {
+    /** Dims the live camera layer by 50%; detection still receives the original frame. */
+    var cameraBrightness = 0.50f
     var textureId = 0
         private set
     private var program = 0
@@ -43,8 +45,8 @@ class Background {
             "void main() { gl_Position = p; v = t; }"))
         GLES20.glAttachShader(program, shader(GLES20.GL_FRAGMENT_SHADER,
             "#extension GL_OES_EGL_image_external : require\n" +
-            "precision mediump float; varying vec2 v; uniform samplerExternalOES s;" +
-            "void main() { gl_FragColor = texture2D(s, v); }"))
+            "precision mediump float; varying vec2 v; uniform samplerExternalOES s; uniform float b;" +
+            "void main() { vec4 c = texture2D(s, v); gl_FragColor = vec4(c.rgb * b, c.a); }"))
         GLES20.glLinkProgram(program)
         hasUv = false
     }
@@ -62,6 +64,7 @@ class Background {
         GLES20.glDisable(GLES20.GL_DEPTH_TEST)
         GLES20.glUseProgram(program)
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureId)
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "b"), cameraBrightness.coerceIn(0.5f, 1f))
         val p = GLES20.glGetAttribLocation(program, "p")
         val t = GLES20.glGetAttribLocation(program, "t")
         GLES20.glVertexAttribPointer(p, 2, GLES20.GL_FLOAT, false, 0, quad)

@@ -267,7 +267,7 @@ object ImageCrops {
     }
 
     @Synchronized
-    fun cropThumbnail(image: Bitmap, r: RectF, maxSide: Int = 256): Bitmap {
+    fun cropThumbnail(image: Bitmap, r: RectF, maxSide: Int = 512): Bitmap {
         val x = r.left.toInt().coerceIn(0, max(0, image.width - 2))
         val y = r.top.toInt().coerceIn(0, max(0, image.height - 2))
         val cw = r.width().toInt().coerceIn(1, image.width - x)

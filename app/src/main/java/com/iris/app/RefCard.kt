@@ -18,6 +18,14 @@ object RefCard {
     private const val H_READY = 157f
     const val H_LOADING = 112f
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val photoPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+        colorFilter = ColorMatrixColorFilter(ColorMatrix(floatArrayOf(
+            1.08f, 0f, 0f, 0f, 9f,
+            0f, 1.08f, 0f, 0f, 9f,
+            0f, 0f, 1.08f, 0f, 9f,
+            0f, 0f, 0f, 1f, 0f
+        )))
+    }
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND }
 
     /** [r] is the card rectangle on screen. Ready cards use the full 110:157 shape. */
@@ -46,9 +54,9 @@ object RefCard {
             val cw = minOf(photo.width.toFloat(), photo.height * ratio).toInt().coerceAtLeast(1)
             val ch = minOf(photo.height.toFloat(), photo.width / ratio).toInt().coerceAtLeast(1)
             val src = Rect((photo.width - cw) / 2, (photo.height - ch) / 2, (photo.width + cw) / 2, (photo.height + ch) / 2)
-            p.alpha = (225 * alpha).toInt()
-            canvas.drawBitmap(photo, src, pic, p)
-            p.alpha = 255
+            photoPaint.alpha = (225 * alpha).toInt()
+            canvas.drawBitmap(photo, src, pic, photoPaint)
+            photoPaint.alpha = 255
         } else {
             p.color = Color.argb((110 * alpha).toInt(), Color.red(colour), Color.green(colour), Color.blue(colour))
             canvas.drawRect(pic, p)

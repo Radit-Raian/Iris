@@ -1,9 +1,6 @@
 # Gradle
 .gradle/
-<<<<<<< HEAD
 .kotlin/
-=======
->>>>>>> origin/main
 **/build/
 
 # Local configuration
@@ -19,7 +16,3 @@ Thumbs.db
 
 # Temporary backups
 *.backup_*
-
-# IDE and Gradle cache
-.gradle/
-.idea/

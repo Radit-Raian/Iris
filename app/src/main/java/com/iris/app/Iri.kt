@@ -22,6 +22,7 @@ class Iri(
     private var ready = false
     private lateinit var voice: TextToSpeech
     private var waiting: String? = null
+    @Volatile private var voiceControlEnabled = false
     @Volatile private var closed = false
 
     val isBusy: Boolean
@@ -38,7 +39,6 @@ class Iri(
         }
         voice.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(id: String?) = set(IriView.State.SPEAKING)
-<<<<<<< HEAD
             override fun onDone(id: String?) {
                 set(IriView.State.IDLE)
                 if (id != null && id == askedId) {
@@ -47,11 +47,15 @@ class Iri(
                         if (!closed && activity.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
                             android.content.pm.PackageManager.PERMISSION_GRANTED) listen()
                     }
+                } else if (voiceControlEnabled) {
+                    activity.runOnUiThread {
+                        if (!closed && voiceControlEnabled &&
+                            activity.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
+                            android.content.pm.PackageManager.PERMISSION_GRANTED
+                        ) listen()
+                    }
                 }
             }
-=======
-            override fun onDone(id: String?) = set(IriView.State.IDLE)
->>>>>>> origin/main
             @Deprecated("Deprecated in Java")
             override fun onError(id: String?) = set(IriView.State.IDLE)
         })
@@ -63,6 +67,7 @@ class Iri(
         if (closed) return
         voice.stop()
         if (!SpeechRecognizer.isRecognitionAvailable(activity)) {
+            voiceControlEnabled = false
             fallback()
             return
         }
@@ -94,11 +99,16 @@ class Iri(
 
             override fun onError(error: Int) {
                 if (closed) return
+                if (error == SpeechRecognizer.ERROR_CLIENT && !voiceControlEnabled) return
                 face.state = IriView.State.IDLE
                 // 6 and 7 mean silence or unclear speech; others mean the service failed
-                if (error == 6 || error == 7) show("I didn't catch that. Tap me and try again.")
+                if (error == 6 || error == 7) {
+                    show("I didn't catch that. Try again.")
+                    if (voiceControlEnabled) activity.window.decorView.postDelayed({ listen() }, 700)
+                }
                 else {
-                    show("Voice error $error, opening the phone's voice input")
+                    voiceControlEnabled = false
+                    show("Voice recognition failed. Tap Iri to try again.")
                     fallback()
                 }
             }
@@ -115,6 +125,27 @@ class Iri(
         )
     }
 
+    /** Starts hands-free commands until the user asks Iri to stop listening. */
+    fun startVoiceControl() {
+        voiceControlEnabled = true
+        listen()
+    }
+
+    /** Speaks the launch introduction, then starts hands-free commands when speech ends. */
+    fun sayAndListen(text: String) {
+        voiceControlEnabled = true
+        say(text)
+    }
+
+    fun stopVoiceControl() {
+        voiceControlEnabled = false
+        askedId = null
+        recognizer?.cancel()
+        recognizer?.destroy()
+        recognizer = null
+        face.state = IriView.State.IDLE
+    }
+
     fun say(text: String) {
         if (closed) return
         show("Iri: $text")
@@ -123,7 +154,6 @@ class Iri(
         else waiting = text
     }
 
-<<<<<<< HEAD
     private var askId = 0
     private var askedId: String? = null
 
@@ -138,8 +168,6 @@ class Iri(
         voice.speak(text, TextToSpeech.QUEUE_FLUSH, null, id)
     }
 
-=======
->>>>>>> origin/main
     fun noteQuietly(text: String) {
         if (closed) return
         show("Iri: $text")

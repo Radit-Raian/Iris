@@ -26,13 +26,9 @@ data class Box(
 data class Card(
     val id: Int, val x: Float, val y: Float, val metres: Float,
     val title: String, val body: String,
-<<<<<<< HEAD
     val objectW: Float, val objectH: Float, val saved: Boolean,
     val picture: Bitmap? = null, val loading: Boolean = false,
     val obj: String = "", val topic: String = ""
-=======
-    val objectW: Float, val objectH: Float, val saved: Boolean
->>>>>>> origin/main
 )
 
 /** Draws all HUD labels, AR cards, and Iri's visual identity. Runs on the main thread. */
@@ -40,11 +36,7 @@ class OverlayView(context: Context) : View(context) {
     var mode = Mode.VISION
         private set
     var onMode: (Mode) -> Unit = {}
-<<<<<<< HEAD
     var onPick: (Box, Float, Float) -> Unit = { _, _, _ -> }
-=======
-    var onPick: (Box) -> Unit = {}
->>>>>>> origin/main
     var onClose: (Int) -> Unit = {}
     var onSave: (Int) -> Unit = {}
     var onSpeak: (Card) -> Unit = {}
@@ -53,17 +45,17 @@ class OverlayView(context: Context) : View(context) {
     var onShare: (String) -> Unit = {}
     var onRead: (String) -> Unit = {}
     var onReadText: (String) -> Unit = onRead
-<<<<<<< HEAD
     var onChrome: (Boolean) -> Unit = {}
     var onTopics: (List<String>) -> Unit = {}
-    var onAddTopic: () -> Unit = {}
     fun addTopic(name: String) { intro.addCustom(name); invalidate() }
+    fun setTopics(names: List<String>) { intro.setTopics(names); invalidate() }
+    fun removeTopic(name: String) { intro.removeTopic(name); invalidate() }
+    fun selectedTopics(): List<String> = intro.selectedTopics()
 
     /** Launch panel (topics + Iri), matched to frame 11 of the reference capture. */
     val intro: TopicPanel = TopicPanel(context).also {
         it.postRedraw = { postInvalidateOnAnimation() }
         it.onStart = { list -> onTopics(list) }
-        it.onAdd = { onAddTopic() }
     }
 
     /** Header chip and mode bar stay hidden (bare camera) until a long press reveals them. */
@@ -74,8 +66,6 @@ class OverlayView(context: Context) : View(context) {
         onChrome(chrome)
         invalidate()
     }
-=======
->>>>>>> origin/main
 
     private class DismissAnim(val card: Card, val dir: Int, val startMs: Long)
 
@@ -287,17 +277,12 @@ class OverlayView(context: Context) : View(context) {
         openButtons = buttons(canvas, big, true)
     }
 
-<<<<<<< HEAD
     private var noteAt = 0L
     fun note(message: String?) { if (message != note) noteAt = SystemClock.uptimeMillis(); note = message; invalidate() }
-=======
-    fun note(message: String?) { note = message; invalidate() }
->>>>>>> origin/main
 
     private fun barTop() = height - 84 * dp
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
-<<<<<<< HEAD
         when (e.action) {
             MotionEvent.ACTION_DOWN -> postDelayed(longPress, 600)
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> removeCallbacks(longPress)
@@ -305,10 +290,6 @@ class OverlayView(context: Context) : View(context) {
         if (e.action != MotionEvent.ACTION_DOWN) return true
         if (intro.tap(e.x, e.y)) { invalidate(); return true }
         if (chrome && e.y >= barTop()) {
-=======
-        if (e.action != MotionEvent.ACTION_DOWN) return true
-        if (e.y >= barTop()) {
->>>>>>> origin/main
             val slot = (e.x / width * 4).toInt().coerceIn(0, 3)
             mode = Mode.values()[slot]
             boxes = emptyList(); cards = emptyList()
@@ -337,15 +318,24 @@ class OverlayView(context: Context) : View(context) {
                 speak != null -> onSpeak(speak.first)
                 close != null -> onClose(close.first)
                 card != null -> focusedId = card.first
-                else -> boxes.filter { it.rect.contains(e.x, e.y) }
-                    .minByOrNull { it.rect.width() * it.rect.height() }?.let { box ->
-                        if (mode == Mode.TEXT) box.transcript?.let(onReadText)
-<<<<<<< HEAD
-                        else if (!box.inferred) onPick(box, e.x, e.y)
-=======
-                        else if (!box.inferred) onPick(box)
->>>>>>> origin/main
+                else -> {
+                    val box = boxes.filter { it.rect.contains(e.x, e.y) }
+                        .minByOrNull { it.rect.width() * it.rect.height() }
+                        ?: boxes.filter { b ->
+                            val mx = max(28 * dp, b.rect.width() * 0.12f)
+                            val my = max(28 * dp, b.rect.height() * 0.12f)
+                            e.x >= b.rect.left - mx && e.x <= b.rect.right + mx &&
+                                e.y >= b.rect.top - my && e.y <= b.rect.bottom + my
+                        }.minByOrNull { b ->
+                            val dx = max(max(b.rect.left - e.x, 0f), e.x - b.rect.right)
+                            val dy = max(max(b.rect.top - e.y, 0f), e.y - b.rect.bottom)
+                            dx * dx + dy * dy
+                        }
+                    box?.let {
+                        if (mode == Mode.TEXT) it.transcript?.let(onReadText)
+                        else onPick(it, e.x, e.y)
                     }
+                }
             }
         }
         invalidate()
@@ -388,12 +378,8 @@ class OverlayView(context: Context) : View(context) {
         val now = SystemClock.uptimeMillis()
         val tSec = now / 1000f
         closeAreas.clear(); cardAreas.clear(); saveAreas.clear(); speakAreas.clear(); shareAreas.clear()
-<<<<<<< HEAD
         // Vision mode keeps its detections for touch only; the blue boxes are drawn in Text mode alone.
         if (mode == Mode.TEXT) boxes.forEach { b ->
-=======
-        if (mode == Mode.VISION || mode == Mode.TEXT) boxes.forEach { b ->
->>>>>>> origin/main
             line.color = Color.rgb(0, 220, 255); line.strokeWidth = 2.5f * dp
             canvas.drawRoundRect(b.rect, 4 * dp, 4 * dp, line)
             val d = b.metres?.let { "  d: %.1f m".format(it) } ?: ""
@@ -425,7 +411,6 @@ class OverlayView(context: Context) : View(context) {
         }
 
         drawWall(canvas)
-<<<<<<< HEAD
         intro.draw(canvas, width, height, now)
         val latest = if (mode == Mode.CARDS) null else cards.maxByOrNull { it.id }
         if (latest != null) {
@@ -443,18 +428,10 @@ class OverlayView(context: Context) : View(context) {
         if (chrome) drawBar(canvas)
 
         if (dismissing.isNotEmpty() || note != null || latest != null) {
-=======
-        drawHeader(canvas, tSec)
-        note?.let { drawNote(canvas, it, tSec) }
-        drawBar(canvas)
-
-        if (dismissing.isNotEmpty() || note != null) {
->>>>>>> origin/main
             postInvalidateOnAnimation()
         }
     }
 
-<<<<<<< HEAD
     private val rects = HashMap<Int, RectF>()
 
     /** Reference-style card: rainbow border while loading, topic colour when ready. */
@@ -484,31 +461,10 @@ class OverlayView(context: Context) : View(context) {
                 shareAreas.add(c to icons.share)
                 closeAreas.add(c.id to icons.close)
             }
-=======
-    /** The same card, sized so that its window surrounds the real object. */
-    private fun drawCard(canvas: Canvas, c: Card, registerHit: Boolean) {
-        val tall = 1.55f
-        val need = max(c.objectW / 0.84f, c.objectH / (tall * 0.65f))
-        val w = need.coerceIn(220 * dp, width * 0.8f)
-        val h = w * tall
-        // The window's centre sits on the object
-        val top = c.y - (20 * (w / 250f) + h * 0.69f) / 2
-        val r = RectF(c.x - w / 2, top, c.x + w / 2, top + h)
-        face(canvas, r, c.title.lowercase(), c.body, null, true)
-        text.textSize = 13 * dp
-        label(canvas, "%.1f m".format(c.metres), r.left + 8 * dp, r.top - 28 * dp, Color.WHITE)
-        val b = buttons(canvas, r, c.saved)
-        if (registerHit) {
-            saveAreas.add(c.id to b[0])
-            speakAreas.add(c to b[1])
-            shareAreas.add(c to b[2])
-            closeAreas.add(c.id to b[3])
->>>>>>> origin/main
             cardAreas.add(c.id to r)
         }
     }
 
-<<<<<<< HEAD
     /** The big "Object X Topic" caption of the newest card, as in the reference capture. */
     private fun drawCaption(canvas: Canvas, anchorX: Float, anchorY: Float, left: String, right: String) {
         text.typeface = bold; text.color = Color.WHITE; text.letterSpacing = 0f
@@ -547,8 +503,6 @@ class OverlayView(context: Context) : View(context) {
         text.typeface = bold
     }
 
-=======
->>>>>>> origin/main
     private fun drawNote(canvas: Canvas, s: String, tSec: Float) {
         text.typeface = medium
         text.textSize = 15 * dp

@@ -64,7 +64,9 @@ class Guide(private val activity: Activity,
                 "I help you look closely at the world: what things are, where you are and where to go next."
             has("who made you|who created you|who built you") ->
                 "I was built as part of Project IRIS, an Android app that sees through your camera."
-            has("what can you do|help me out|your features") ->
+            has("what can you do|what can iri do|what are your features|what is your features|what are its features|what is its features|" +
+                "what features do you have|what features does iri have|what are your capabilities|what is your capability|" +
+                "what can i ask you|tell me your features|tell me about your features|help me out|your features|its features|your capabilities") ->
                 "I can identify what you see, explore how objects work, save and find your cards, tell the time, " +
                 "read printed text and common equations, find places near you and suggest somewhere to visit today."
             has("how are you") -> "Curious, as always. What shall we discover?"
@@ -171,7 +173,6 @@ class Guide(private val activity: Activity,
             ui {
                 say(if (address != null) "You are near $address."
                     else "You are at %.4f, %.4f.".format(here.latitude, here.longitude))
-                openMap("geo:${here.latitude},${here.longitude}?q=${here.latitude},${here.longitude}")
             }
         }
     }
@@ -180,10 +181,12 @@ class Guide(private val activity: Activity,
         val c = URL(url).openConnection() as HttpURLConnection
         try {
             c.connectTimeout = 5000
-            c.readTimeout = 10000
-            c.setRequestProperty("User-Agent", "IRIS-student-project/1.0 (Android)")
+            c.readTimeout = 12000
+            c.setRequestProperty("User-Agent", "IRIS Android application/1.0")
             if (post != null) {
+                c.requestMethod = "POST"
                 c.doOutput = true
+                c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
                 c.outputStream.use { it.write(post.toByteArray()) }
             }
             return c.inputStream.bufferedReader().use { it.readText() }
@@ -202,6 +205,36 @@ class Guide(private val activity: Activity,
         "It is ${now.getDouble("temperature_2m").toInt()} degrees and $sky. "
     } catch (e: Exception) { "" }
 
+    /** Public Overpass instances can be busy; retry once on a separate global instance. */
+    private fun findPlaces(query: String, here: Location): List<Place>? {
+        val endpoints = listOf(
+            "https://overpass-api.de/api/interpreter",
+            "https://overpass.private.coffee/api/interpreter"
+        )
+        for (endpoint in endpoints) {
+            try {
+                val items = JSONObject(fetch(endpoint, "data=" + URLEncoder.encode(query, "UTF-8")))
+                    .getJSONArray("elements")
+                return (0 until items.length()).mapNotNull { i ->
+                    val e = items.getJSONObject(i)
+                    val tags = e.optJSONObject("tags") ?: return@mapNotNull null
+                    val name = tags.optString("name:en").ifBlank { tags.optString("name") }
+                    if (name.isBlank()) return@mapNotNull null
+                    val spot = e.optJSONObject("center") ?: e
+                    val lat = spot.optDouble("lat", Double.NaN)
+                    val lon = spot.optDouble("lon", Double.NaN)
+                    if (!lat.isFinite() || !lon.isFinite()) return@mapNotNull null
+                    val distance = FloatArray(1)
+                    Location.distanceBetween(here.latitude, here.longitude, lat, lon, distance)
+                    Place(name, lat, lon, distance[0])
+                }.sortedBy { it.metres }.distinctBy { it.name }.take(10)
+            } catch (_: Exception) {
+                // Try the next instance before reporting that the search failed.
+            }
+        }
+        return null
+    }
+
     private fun search(label: String, filters: List<String>, radius: Int, mapWords: String, travel: Boolean) =
         locate { here ->
             say("Looking for $label.")
@@ -212,27 +245,13 @@ class Guide(private val activity: Activity,
                         "nwr$it(around:$radius,${here.latitude},${here.longitude});"
                     }
                     val query = "[out:json][timeout:20];($parts);out center 80;"
-                    val items = JSONObject(fetch("https://overpass-api.de/api/interpreter",
-                        "data=" + URLEncoder.encode(query, "UTF-8"))).getJSONArray("elements")
-                    (0 until items.length()).mapNotNull { i ->
-                        val e = items.getJSONObject(i)
-                        val tags = e.optJSONObject("tags") ?: return@mapNotNull null
-                        val name = tags.optString("name:en", tags.optString("name"))
-                        if (name.isEmpty()) return@mapNotNull null
-                        val spot = e.optJSONObject("center") ?: e
-                        val lat = spot.optDouble("lat")
-                        val lon = spot.optDouble("lon")
-                        val d = FloatArray(1)
-                        Location.distanceBetween(here.latitude, here.longitude, lat, lon, d)
-                        Place(name, lat, lon, d[0])
-                    }.sortedBy { it.metres }.distinctBy { it.name }.take(10)
+                    findPlaces(query, here)
                 } catch (e: Exception) { null }
 
                 ui {
                     val mapSearch = "geo:${here.latitude},${here.longitude}?q=" + Uri.encode(mapWords)
                     if (places.isNullOrEmpty()) {
-                        say(sky + "I couldn't get a list of $label, so I'm opening the map.")
-                        openMap(mapSearch)
+                        say(sky + "I couldn't get a list of $label right now. Please try again in a moment.")
                     } else {
                         val top = places.take(3).joinToString(", ") { "${it.name}, ${far(it.metres)}" }
                         say(sky + (if (travel) "You could visit: " else "The nearest are: ") + "$top.")
@@ -268,12 +287,23 @@ class Guide(private val activity: Activity,
                 orientation = LinearLayout.VERTICAL
                 background = Theme.round(Theme.glass, 20 * dp)
                 setPadding(px(18), px(14), px(18), px(14))
-                setOnClickListener {
-                    openMap("geo:${p.lat},${p.lon}?q=${p.lat},${p.lon}(${Uri.encode(p.name)})")
-                }
             }
             row.addView(words(p.name, 17f, bold, Theme.blush))
-            row.addView(words("${far(p.metres)} away  -  tap for map", 13f, medium, Theme.gold))
+            row.addView(words("${far(p.metres)} away  ·  tap to expand", 13f, medium, Theme.gold))
+            val details = words(
+                "${label.replaceFirstChar { it.uppercase() }} near you\nCoordinates: %.5f, %.5f".format(p.lat, p.lon),
+                13f, medium, Color.LTGRAY
+            ).apply {
+                visibility = android.view.View.GONE
+                setPadding(0, px(10), 0, 0)
+            }
+            row.addView(details)
+            row.setOnClickListener {
+                details.visibility = if (details.visibility == android.view.View.VISIBLE)
+                    android.view.View.GONE else android.view.View.VISIBLE
+                row.contentDescription = if (details.visibility == android.view.View.VISIBLE)
+                    "${p.name}, details expanded" else "${p.name}, details collapsed"
+            }
             list.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = px(10) })
         }
         val page = LinearLayout(activity).apply {

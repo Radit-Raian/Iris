@@ -13,13 +13,9 @@ import android.opengl.GLSurfaceView
 import android.opengl.Matrix as GlMatrix
 import android.os.Bundle
 import android.os.SystemClock
-import android.speech.RecognizerIntent
 import android.util.Log
 import android.view.Gravity
-<<<<<<< HEAD
 import android.view.View
-=======
->>>>>>> origin/main
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
@@ -62,12 +58,9 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
     /** A card pinned to a point in the real world. */
     private class Pin(val id: Int, val name: String, var anchor: Anchor) {
         var picture: Bitmap? = null
-<<<<<<< HEAD
         var obj = ""                      // what was tapped, e.g. "clock"
         @Volatile var topic = ""          // second keyword from the follow-up, e.g. "ticking"
         @Volatile var loading = true      // rainbow border until the explanation is ready
-=======
->>>>>>> origin/main
         var saved = false
         var widthM = 0.1f     // real size of the object, in metres
         var heightM = 0.1f
@@ -88,6 +81,7 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
 
     private lateinit var glView: GLSurfaceView
     private lateinit var hud: OverlayView
+    private lateinit var face: IriView
     private lateinit var metrics: Metrics
     private val background = Background()
     @Volatile private var session: Session? = null
@@ -97,16 +91,12 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
     private lateinit var iri: Iri
     private val assistant = Assistant()
     private lateinit var store: CardStore
+    private lateinit var memory: InteractionMemory
     @Volatile private var seen = listOf<String>()
     @Volatile private var cameraReadyAnnounced = false
     private var connectivityManager: ConnectivityManager? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
-    private val voicePopup =
-        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
-            val said = r.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
-            if (said != null) heard(said)
-        }
     private lateinit var guide: Guide
     private var afterLocation: (() -> Unit)? = null
     private val askLocation =
@@ -117,8 +107,20 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
         }
     private val askMic =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
-            if (ok) iri.listen() else hud.note("Iri needs the microphone permission.")
+            if (ok) {
+                if (pendingLaunchIntro) startLaunchIntro() else iri.startVoiceControl()
+            } else {
+                if (pendingLaunchIntro) {
+                    pendingLaunchIntro = false
+                    face.visibility = View.VISIBLE
+                    iri.say(launchIntroText)
+                }
+                hud.note("Iri needs microphone access for voice commands. Tap Iri to try again.")
+            }
         }
+
+    private val launchIntroText = "Hi, I'm Iri, your camera companion. You can ask me about things you see, " +
+        "or choose a topic by voice. Say a topic like Space, or say skip topics to start exploring."
 
     private var gestures: Gestures? = null
     private val framePool = FramePool(1)
@@ -153,12 +155,9 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
     private var wall: List<Spot>? = null        // GL thread only
     @Volatile private var wallQuery = ""
     private var nextId = 0
-<<<<<<< HEAD
-    private class PendingPick(val box: Box, val screenX: Float, val screenY: Float)
+    private class PendingPick(val box: Box, val screenX: Float, val screenY: Float, val tappedAt: Long)
     private var pickAt: PendingPick? = null
-=======
-    private var pickAt: Box? = null
->>>>>>> origin/main
+    private var pendingLaunchIntro = false
     @Volatile private var destroyed = false
 
     private val askCamera =
@@ -178,13 +177,8 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
         val root = FrameLayout(this)
         root.addView(glView)
         root.addView(hud)
-<<<<<<< HEAD
-        val face = IriView(this)
-        face.visibility = View.INVISIBLE   // frame 1: nothing but the camera
-=======
-        root.fitsSystemWindows = true
-        val face = IriView(this)
->>>>>>> origin/main
+        face = IriView(this)
+        face.visibility = View.VISIBLE
         val dp = resources.displayMetrics.density
         root.addView(
             face,
@@ -193,7 +187,6 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
             }
         )
         root.setBackgroundColor(Theme.ink)
-<<<<<<< HEAD
         window.statusBarColor = Color.TRANSPARENT
         window.navigationBarColor = Color.TRANSPARENT
         @Suppress("DEPRECATION")
@@ -201,29 +194,17 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
             View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
             View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_FULLSCREEN or
             View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-        hud.onChrome = { on -> face.visibility = if (on) View.VISIBLE else View.INVISIBLE }
+        hud.onChrome = { face.visibility = View.VISIBLE }
         setContentView(root)
         store = CardStore(this)
+        memory = InteractionMemory(this)
         iri = Iri(this, face, { hud.note(it); hideNoteLater(maxOf(9000L, it.length * 70L + 5000L)) }, { heard(it) }) {
-=======
-        window.statusBarColor = Theme.ink
-        window.navigationBarColor = Theme.ink
-        setContentView(root)
-        store = CardStore(this)
-        iri = Iri(this, face, { hud.note(it); hideNoteLater() }, { heard(it) }) {
->>>>>>> origin/main
-            try {
-                voicePopup.launch(
-                    Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-                        .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                )
-            } catch (e: Exception) {
-                hud.note("No voice input found. Install or update the Google app.")
-            }
+            hud.note("Voice input isn't available right now. Tap Iri to try again.")
+            hideNoteLater()
         }
         face.setOnClickListener {
             if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                iri.listen()
+                iri.startVoiceControl()
             } else {
                 askMic.launch(Manifest.permission.RECORD_AUDIO)
             }
@@ -269,13 +250,18 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
             iri.noteQuietly(assistant.onModeChanged(m, count))
             hideNoteLater()
         }
-<<<<<<< HEAD
-        hud.onPick = { box, x, y -> glView.queueEvent { pickAt = PendingPick(box, x, y) } }
-        hud.onTopics = { list -> interests = list; suggest() }
-        hud.onAddTopic = { addingTopic = true; askAloud("What else are you curious about?") }
-=======
-        hud.onPick = { box -> glView.queueEvent { pickAt = box } }
->>>>>>> origin/main
+        hud.onPick = { box, x, y -> glView.queueEvent {
+            pickAt = PendingPick(box, x, y, SystemClock.uptimeMillis())
+        } }
+        hud.onTopics = { list ->
+            interests = list
+            cameraReadyAnnounced = true
+            iri.say(if (list.isEmpty()) {
+                "No topic needed. Point at an object and tap it to make a card."
+            } else {
+                "Great. I'll connect what you find to ${list.joinToString(", ")}. Tap an object to make a card."
+            })
+        }
         hud.onClose = { id -> glView.queueEvent { close(id) } }
 
         registerConnectivityMonitor()
@@ -284,9 +270,14 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
             val hello = Welcome.greeting(store.all().size)
             iri.say(hello)
             Welcome.show(this, root, hello) {
-                cameraReadyAnnounced = true
-                iri.say(assistant.cameraOpened(Info.isOnline(this)))
-                hideNoteLater()
+                face.visibility = View.VISIBLE
+                pendingLaunchIntro = true
+                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                    pendingLaunchIntro = false
+                    startLaunchIntro()
+                } else {
+                    askMic.launch(Manifest.permission.RECORD_AUDIO)
+                }
             }
         } else {
             cameraReadyAnnounced = true
@@ -345,11 +336,8 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
                 val config = Config(s)
                 config.updateMode = Config.UpdateMode.LATEST_CAMERA_IMAGE
                 config.focusMode = Config.FocusMode.AUTO
-<<<<<<< HEAD
                 // Door and wall cards need ARCore to track vertical surfaces in the room.
                 config.planeFindingMode = Config.PlaneFindingMode.HORIZONTAL_AND_VERTICAL
-=======
->>>>>>> origin/main
                 if (s.isDepthModeSupported(Config.DepthMode.AUTOMATIC)) {
                     config.depthMode = Config.DepthMode.AUTOMATIC
                 }
@@ -365,8 +353,16 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
         }
     }
 
+    private fun startLaunchIntro() {
+        pendingLaunchIntro = false
+        cameraReadyAnnounced = false
+        face.visibility = View.VISIBLE
+        iri.sayAndListen(launchIntroText)
+    }
+
     override fun onPause() {
         super.onPause()
+        iri.stopVoiceControl()
         if (running) {
             glView.onPause()
             session?.pause()
@@ -452,15 +448,13 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
             val tiles = if (mode == Mode.CARDS && tracking) projectWall(camera) else emptyList()
             pickAt?.let {
                 if (tracking) {
-<<<<<<< HEAD
                     closed.remove(it.box.name)
                     pin(frame, it.box, it.screenX, it.screenY)
-=======
-                    closed.remove(it.name)
-                    pin(frame, it)
->>>>>>> origin/main
+                    pickAt = null
+                } else if (SystemClock.uptimeMillis() - it.tappedAt > 900L) {
+                    runOnUiThread { if (!destroyed) hud.note("Move the phone slowly until AR tracking is ready, then tap again.") }
+                    pickAt = null
                 }
-                pickAt = null
             }
             hasPins = pins.isNotEmpty()
             sendToAi(frame)
@@ -625,77 +619,47 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
         if (mode == Mode.EXPLORE && tracking) {
             boxes.forEach { box ->
                 val existing = pins.firstOrNull { it.name == box.name }
-<<<<<<< HEAD
                 if (existing != null) refit(frame, existing, box)
                 // Cards are only made when the user touches an object (see pickAt).
-=======
-                if (existing != null) {
-                    refit(frame, existing, box)
-                } else if (!box.inferred && !handSeen && box.name != "person" && box.score >= 0.42f) {
-                    pin(frame, box)
-                }
->>>>>>> origin/main
             }
         }
 
-        // Personalized context-aware detection prompt for the primary new object
+        // Keep the assistant's current visual context without talking over the launch intro.
         if (cameraReadyAnnounced && !handSeen) {
             val primary = boxes.filter { !it.inferred && it.name != "person" && it.score >= 0.42f }
                 .maxByOrNull { it.score }
             if (primary != null) {
-                val now = SystemClock.uptimeMillis()
-                val inExplore = mode == Mode.EXPLORE
-                assistant.onObjectDetected(primary.name, now, inExplore)?.let { (msg, speak) ->
-                    runOnUiThread {
-                        if (!iri.isBusy) {
-                            if (speak) iri.say(msg) else iri.noteQuietly(msg)
-                            hideNoteLater()
-                        }
-                    }
-                }
+                assistant.onObjectDetected(primary.name, SystemClock.uptimeMillis(), mode == Mode.EXPLORE)
             }
         }
     }
 
-<<<<<<< HEAD
     private fun pin(frame: Frame, box: Box, screenX: Float, screenY: Float) {
-=======
-    private fun pin(frame: Frame, box: Box) {
->>>>>>> origin/main
-        if (destroyed || box.inferred) return
-        val now = SystemClock.uptimeMillis()
-        if (pins.any { it.name == box.name }) return
-        // After dismissing a card, wait before showing the same object again automatically
-        if (mode == Mode.EXPLORE && now - (closed[box.name] ?: -20000L) < 15000) return
-<<<<<<< HEAD
-        // Resolve the user's actual tap in this frame, then keep the resulting ARCore anchor
-        // in world space for the lifetime of the card.
-        val hit = frame.hitTest(screenX, screenY).firstOrNull() ?: return
+        if (destroyed) return
+        // Use the closest ARCore surface hit. If tracking has no surface estimate at this pixel
+        // yet, pin a world-space point along the same camera ray so the tap still creates a card.
+        val hit = try { frame.hitTest(screenX, screenY).firstOrNull() } catch (_: Exception) { null }
+        val anchor = try { hit?.createAnchor() } catch (_: Exception) { null }
+            ?: anchorAlongScreenRay(frame.camera, screenX, screenY)
+        if (anchor == null) {
+            runOnUiThread { if (!destroyed) hud.note("AR is still finding the scene. Move the phone slowly and tap again.") }
+            return
+        }
         if (pins.size >= MAX_PINNED_CARDS) pins.removeAt(0).anchor.detach()
-        val p = Pin(nextId++, box.name, hit.createAnchor())
+        val p = Pin(nextId++, box.name, anchor)
         val body = Info.offline(box.name).second
         p.obj = box.name
         p.topic = Interests.topicFor(interests, box.name)   // e.g. clock -> Space, if you picked Space
-=======
-        val hit = frame.hitTest(box.rect.centerX(), box.rect.centerY()).firstOrNull() ?: return
-        if (pins.size >= MAX_PINNED_CARDS) pins.removeAt(0).anchor.detach()
-        val p = Pin(nextId++, box.name, hit.createAnchor())
-        val body = Info.offline(box.name).second
->>>>>>> origin/main
         p.title = box.name.uppercase()
         p.body = "$body\n$title"
-        measure(frame.camera, p, box.rect, hit.distance)
+        measure(frame.camera, p, box.rect, hit?.distance ?: 1.5f)
         p.picture = box.picture
         pins.add(p)
-<<<<<<< HEAD
         val started = SystemClock.uptimeMillis()
-=======
->>>>>>> origin/main
         net.execute {
             if (destroyed) return@execute
             val online = if (Info.isOnline(this)) Info.online(box.name) else null
             if (destroyed) return@execute
-<<<<<<< HEAD
             if (online != null) {
                 p.body = "${online.second}\n${online.first}"
             } else if (!Info.isOnline(this)) {
@@ -721,6 +685,7 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
     /** Topics chosen on the launch panel (plus any the user said out loud). */
     @Volatile private var interests = listOf<String>()
     @Volatile private var addingTopic = false
+    @Volatile private var changingTopic = false
 
     /** Asks out loud and listens; asks for the microphone first if needed. */
     private fun askAloud(text: String) {
@@ -766,15 +731,6 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
             if (!destroyed) runOnUiThread {
                 if (!destroyed) iri.ask(explanation + " Anything else you'd like to know?")
             }
-=======
-            if (online != null && !destroyed) {
-                p.body = "${online.second}\n${online.first}"
-            } else if (!Info.isOnline(this)) {
-                assistant.connectivityUpdate(false)?.let { msg ->
-                    if (!destroyed) runOnUiThread { if (!destroyed) { iri.say(msg); hideNoteLater() } }
-                }
-            }
->>>>>>> origin/main
         }
     }
 
@@ -806,6 +762,32 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
         camera.getProjectionMatrix(proj, 0, 0.1f, 100f)
         GlMatrix.multiplyMM(both, 0, proj, 0, view, 0)
         return both
+    }
+
+    /** Creates a stable ARCore anchor 1.5 m along the tapped pixel's current world-space ray. */
+    private fun anchorAlongScreenRay(camera: Camera, screenX: Float, screenY: Float): Anchor? {
+        val inverse = FloatArray(16)
+        if (!GlMatrix.invertM(inverse, 0, viewProjection(camera), 0)) return null
+        val ndcX = screenX / width * 2f - 1f
+        val ndcY = 1f - screenY / height * 2f
+        fun unproject(z: Float): FloatArray? {
+            val point = FloatArray(4)
+            GlMatrix.multiplyMV(point, 0, inverse, 0, floatArrayOf(ndcX, ndcY, z, 1f), 0)
+            val w = point[3]
+            if (!w.isFinite() || kotlin.math.abs(w) < 1e-6f) return null
+            return floatArrayOf(point[0] / w, point[1] / w, point[2] / w)
+        }
+        val near = unproject(-1f) ?: return null
+        val far = unproject(1f) ?: return null
+        val direction = FloatArray(3) { far[it] - near[it] }
+        val length = sqrt(direction.sumOf { (it * it).toDouble() }).toFloat()
+        if (!length.isFinite() || length < 1e-6f) return null
+        val pose = Pose.makeTranslation(
+            near[0] + direction[0] / length * 1.5f,
+            near[1] + direction[1] / length * 1.5f,
+            near[2] + direction[2] / length * 1.5f
+        )
+        return try { session?.createAnchor(pose) } catch (_: Exception) { null }
     }
 
     /** Moves a rectangle from the old camera view to where it is in the current one. */
@@ -853,25 +835,9 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
         }
     }
 
-<<<<<<< HEAD
     /** Refreshes the original size estimate without ever moving the world anchor. */
     private fun refit(frame: Frame, p: Pin, box: Box) {
         val hit = frame.hitTest(box.rect.centerX(), box.rect.centerY()).firstOrNull() ?: return
-=======
-    /** Corrects a card using the newest detection of the same object. */
-    private fun refit(frame: Frame, p: Pin, box: Box) {
-        val hit = frame.hitTest(box.rect.centerX(), box.rect.centerY()).firstOrNull() ?: return
-        val old = p.anchor.pose
-        val next = hit.hitPose
-        val dx = old.tx() - next.tx()
-        val dy = old.ty() - next.ty()
-        val dz = old.tz() - next.tz()
-        val movement = sqrt(dx * dx + dy * dy + dz * dz)
-        if (p.anchor.trackingState != TrackingState.TRACKING || movement > 0.22f) {
-            p.anchor.detach()
-            p.anchor = hit.createAnchor()
-        }
->>>>>>> origin/main
         measure(frame.camera, p, box.rect, hit.distance)
     }
 
@@ -885,15 +851,9 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
 
     private val hideNote = Runnable { hud.note(null) }
 
-<<<<<<< HEAD
     private fun hideNoteLater(ms: Long = 9000) {
         hud.removeCallbacks(hideNote)
         hud.postDelayed(hideNote, ms)
-=======
-    private fun hideNoteLater() {
-        hud.removeCallbacks(hideNote)
-        hud.postDelayed(hideNote, 9000)
->>>>>>> origin/main
     }
 
     /** Removes the source tag before reading aloud. */
@@ -914,9 +874,29 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
 
     /** Iri's commands. Runs on the main thread. */
     private fun heard(said: String) {
-        val q = said.lowercase().trim().removePrefix("hey ").removePrefix("iri").trim()
-<<<<<<< HEAD
-        if (addingTopic) {
+        val q = said.lowercase().trim()
+            .replaceFirst(Regex("^(?:hey\\s+)?iri(?:\\s+buddy)?\\b[\\s,:;.!?-]*"), "")
+            .trim()
+        if (Regex("\\b(stop listening|stop voice control|pause listening)\\b").containsMatchIn(q)) {
+            iri.stopVoiceControl()
+            iri.say("Okay, I'll stop listening. Tap me when you need me.")
+            return
+        }
+        memory.handle(q)?.let { iri.say(it); return }
+        memory.recordQuestion(q)
+        if (handleTopicCommand(q)) return
+        val appCommand = Regex("\\b(remove|delete|save|remember|clear|dismiss|close|share|open|add (?:a )?(?:topic|interest)|switch to|go back|return to|explore|vision|camera|text|cards?|read text|my cards|saved cards|library)\\b")
+            .containsMatchIn(q)
+        // General questions should be answered even while the intro, topic entry,
+        // or a card follow-up is active. Otherwise those modes consume the utterance.
+        if (guide.handle(q)) return
+        if (changingTopic && !appCommand) {
+            changingTopic = false
+            val topic = q.trim().trimEnd('.', '!', '?')
+            if (topic.isNotBlank()) replaceTopics(topic)
+            return
+        }
+        if (addingTopic && !appCommand) {
             addingTopic = false
             val negative = Regex("\\b(no|nothing|nope|stop|that's all|done|enough|cancel)\\b").containsMatchIn(q)
             val question = Regex("^(what|how|why|who|when|where|show|find|tell)\\b").containsMatchIn(q)
@@ -931,28 +911,77 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
                 }
             }
         }
+        if (hud.intro.active) {
+            val skipTopics = Regex("\\b(skip topics|no topics|skip topic selection)\\b").containsMatchIn(q)
+            val startExploring = Regex("\\b(start exploring|begin exploring|let's explore|lets explore)\\b").containsMatchIn(q)
+            if (skipTopics || startExploring) {
+                hud.intro.startFromVoice(skipTopics)
+                hud.invalidate()
+                return
+            }
+            hud.intro.selectFromVoice(q)?.let { topic ->
+                hud.invalidate()
+                iri.say("$topic selected. Say another topic, or say start exploring. You can also say skip topics.")
+                return
+            }
+        }
         val waitingOn = followUp
-        if (waitingOn != null) {
+        if (waitingOn != null && !appCommand) {
             val done = Regex("\\b(no|nothing|nope|stop|that's all|that is all|done|enough|cancel)\\b")
             followUp = null
             if (done.containsMatchIn(q)) { iri.say("Okay. Touch anything else you'd like to explore."); return }
-            if (pins.contains(waitingOn) && !Regex("\\b(save|remember|close|clear|dismiss|explore|vision|text|my cards?)\\b").containsMatchIn(q)) {
+            if (pins.contains(waitingOn) && !Regex("\\b(save|remember|remove|delete|close|clear|dismiss|share|explore|vision|text|my cards?)\\b").containsMatchIn(q)) {
                 followUpCard(waitingOn, q); return
             }
         }
-=======
->>>>>>> origin/main
-        if (guide.handle(q)) return
         // Whole words only, so "bread" does not trigger "read"
         fun has(vararg w: String) = w.any { Regex("\\b${it}s?\\b").containsMatchIn(q) }
         when {
+            has("add topic", "add a topic", "add interest", "add an interest") -> {
+                val topic = q.replaceFirst(
+                    Regex("^.*?\\b(?:add|include)\\s+(?:a[n]?\\s+)?(?:topic|interest)\\b\\s*"), ""
+                ).trim().trimEnd('.', '!', '?')
+                if (topic.isBlank()) {
+                    addingTopic = true
+                    askAloud("What topic should I add?")
+                } else {
+                    interests = interests + topic.replaceFirstChar { it.uppercase() }
+                    hud.addTopic(topic)
+                    iri.say("Added $topic to your interests.")
+                }
+            }
+            has("clear all", "remove all cards", "dismiss all cards", "clear everything") -> {
+                glView.queueEvent { clear() }
+                iri.say("All open cards cleared.")
+            }
+            has("remove", "delete", "close", "dismiss") && has("card", "this", "that", "selected", "current") -> {
+                glView.queueEvent {
+                    val target = targetPin(q)
+                    if (target == null) runOnUiThread { iri.say("There isn't an open card to remove.") }
+                    else {
+                        val name = target.name
+                        close(target.id)
+                        runOnUiThread { iri.say("Removed the $name card.") }
+                    }
+                }
+            }
+            has("share") && has("card", "this", "that", "selected", "current") -> glView.queueEvent {
+                val p = targetPin(q)
+                if (p == null) runOnUiThread { iri.say("There isn't an open card to share.") }
+                else runOnUiThread { hud.onShare("${p.title}: ${spoken(p.body)}") }
+            }
+            has("read", "say") && has("card", "selected", "current") -> glView.queueEvent {
+                val p = targetPin(q)
+                if (p == null) runOnUiThread { iri.say("There isn't an open card to read.") }
+                else runOnUiThread { iri.say(spoken(p.body)) }
+            }
             has("yes", "sure", "okay", "tell me more", "how does it work", "explain it", "explore it") &&
                 assistant.lastSpotted != null -> {
                 val topic = assistant.lastSpotted!!
                 answer(topic, "")
             }
             has("save", "remember") -> glView.queueEvent {
-                val p = pins.lastOrNull()
+                val p = targetPin(q)
                 if (p != null) {
                     save(p.id)
                 } else {
@@ -967,13 +996,17 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
                 hud.switchTo(Mode.CARDS)
                 iri.say(if (n == 1) "I found one card." else "I found $n cards.")
             }
+            has("cards", "library") -> {
+                hud.switchTo(Mode.CARDS)
+                iri.say("Here are your saved cards.")
+            }
             has("explore") -> hud.switchTo(Mode.EXPLORE).also {
                 iri.say(assistant.onModeChanged(Mode.EXPLORE, store.all().size))
             }
             has("text", "read text", "read this") -> hud.switchTo(Mode.TEXT).also {
                 iri.say(assistant.onModeChanged(Mode.TEXT, store.all().size))
             }
-            has("vision") -> hud.switchTo(Mode.VISION).also {
+            has("vision", "camera", "back to camera") -> hud.switchTo(Mode.VISION).also {
                 iri.say(assistant.onModeChanged(Mode.VISION, store.all().size))
             }
             has("close", "clear", "dismiss") -> {
@@ -993,6 +1026,76 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
                 if (topic.isEmpty()) iri.say("Yes? Ask me about something.") else answer(topic, "")
             }
         }
+    }
+
+    /** Handles explicit topic changes at any point in the voice conversation. */
+    private fun handleTopicCommand(q: String): Boolean {
+        val change = Regex("^(?:please )?(?:change|switch|replace)(?: my)? (?:topic|topics|interest|interests)(?: to| with)?(?:\\s+(.+))?$")
+            .find(q)
+        if (change != null) {
+            val topic = change.groupValues.getOrNull(1)?.trim().orEmpty().trimEnd('.', '!', '?')
+            if (topic.isEmpty()) {
+                changingTopic = true
+                addingTopic = false
+                askAloud("Which topic should I switch to?")
+            } else replaceTopics(topic)
+            return true
+        }
+
+        val add = Regex("^(?:please )?(?:add|include)(?: a| another)? (?:topic|interest)(?: called)?(?:\\s+(.+))?$")
+            .find(q)
+        val addTail = Regex("^(?:please )?(?:add|include)\\s+(.+?)\\s+to (?:my )?(?:topics?|interests?)$")
+            .find(q)
+        if (add != null || addTail != null) {
+            val topic = (add?.groupValues?.getOrNull(1) ?: addTail?.groupValues?.getOrNull(1))
+                ?.trim()?.trimEnd('.', '!', '?').orEmpty()
+            if (topic.isEmpty()) {
+                addingTopic = true
+                changingTopic = false
+                askAloud("What topic would you like me to add?")
+            } else addTopic(topic)
+            return true
+        }
+
+        if (Regex("^(?:remove|delete) all (?:my )?(?:topics?|interests?)$").containsMatchIn(q)) {
+            interests = emptyList()
+            hud.setTopics(emptyList())
+            iri.say("Cleared your topics. You can add one whenever you like.")
+            return true
+        }
+        val remove = Regex("^(?:remove|delete) (?:the )?(?:topic|interest)\\s+(.+)$").find(q)
+        if (remove != null) {
+            val topic = remove.groupValues[1].trim().trimEnd('.', '!', '?')
+            if (hud.intro.active) {
+                hud.removeTopic(topic)
+                interests = hud.selectedTopics()
+            } else {
+                interests = interests.filterNot { it.equals(topic, true) }
+                hud.setTopics(interests)
+            }
+            iri.say("Removed $topic from your topics.")
+            return true
+        }
+        return false
+    }
+
+    private fun addTopic(topic: String) {
+        val name = topic.trim().replaceFirstChar { it.uppercase() }
+        if (name.isBlank()) return
+        if (hud.intro.active) {
+            hud.addTopic(name)
+        } else if (interests.none { it.equals(name, true) }) {
+            interests = interests + name
+        }
+        iri.say("Added $name to your topics.")
+    }
+
+    private fun replaceTopics(topic: String) {
+        val name = topic.trim().replaceFirstChar { it.uppercase() }
+        if (name.isBlank()) return
+        interests = listOf(name)
+        hud.setTopics(interests)
+        iri.say("Changed your topic to $name.")
     }
 
     private fun answer(topic: String, lead: String) {
@@ -1057,6 +1160,17 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
         hasPins = pins.isNotEmpty()
     }
 
+    /** Picks the named card, then the UI-focused card, then the one nearest the viewport center. */
+    private fun targetPin(command: String): Pin? {
+        pins.firstOrNull { p ->
+            Regex("\\b${Regex.escape(p.name.lowercase())}\\b").containsMatchIn(command)
+        }?.let { return it }
+        pins.firstOrNull { it.id == hud.focusedId }?.let { return it }
+        return pins.minByOrNull { p ->
+            p.lastCard?.let { hypot(it.x - width / 2f, it.y - height / 2f) } ?: Float.MAX_VALUE
+        }
+    }
+
     private fun clear() {
         pins.forEach { it.anchor.detach() }
         pins.clear(); closed.clear(); boxes = emptyList(); results = null; wall = null
@@ -1089,11 +1203,7 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
                 metres, p.title, p.body,
                 p.widthM * proj[0] * width / 2 / metres,
                 p.heightM * proj[5] * height / 2 / metres,
-<<<<<<< HEAD
                 p.saved, p.picture, p.loading, p.obj, p.topic
-=======
-                p.saved
->>>>>>> origin/main
             )
             p.lastCard = card
             card

@@ -20,25 +20,67 @@ class TopicPanel(context: Context) {
     var active = true
         private set
     var onStart: (List<String>) -> Unit = {}
-    var onAdd: () -> Unit = {}
 
     private val custom = mutableListOf<String>()
     private var lastToggle = 0L
     private var closeAt = -1L
-    private val addButton = RectF(352f, 348.5f, 436f, 373.5f)
-
     /** A topic the user said out loud; shown as an extra chip along the bottom of the panel. */
     fun addCustom(name: String) {
         val n = name.trim().replaceFirstChar { it.uppercase() }
-        if (n.isNotEmpty() && custom.size < 4 && n !in custom) custom += n
+        if (n.isNotEmpty() && pills.none { it.topic.equals(n, true) } &&
+            custom.size < 4 && custom.none { it.equals(n, true) }) custom += n
+    }
+
+    /** Mirrors voice-selected topics in the launch panel. */
+    fun setTopics(topics: List<String>) {
+        pills.forEach { pill -> pill.on = topics.any { it.equals(pill.topic, true) } }
+        custom.clear()
+        topics.filter { topic -> pills.none { it.topic.equals(topic.trim(), true) } }
+            .take(4).forEach { addCustom(it) }
+        lastToggle = 0L
     }
 
     private fun selected(): List<String> = pills.filter { it.on }.map { it.topic } + custom
+
+    fun selectedTopics(): List<String> = selected()
+
+    fun removeTopic(name: String) {
+        pills.firstOrNull { it.topic.equals(name.trim(), true) }?.on = false
+        custom.removeAll { it.equals(name.trim(), true) }
+        lastToggle = 0L
+    }
 
     private fun beginClose(now: Long) {
         if (closeAt >= 0) return
         closeAt = now
         onStart(selected())
+    }
+
+    /** Selects a known topic from a spoken command without closing the panel. */
+    fun selectFromVoice(command: String): String? {
+        if (!active || closeAt >= 0) return null
+        val q = command.lowercase()
+        val pill = pills.firstOrNull { Regex("\\b${Regex.escape(it.topic.lowercase())}\\b").containsMatchIn(q) }
+        if (pill != null) pill.on = true
+        else {
+            val customTopic = custom.firstOrNull { Regex("\\b${Regex.escape(it.lowercase())}\\b").containsMatchIn(q) }
+                ?: return null
+            lastToggle = 0L
+            return customTopic
+        }
+        // Voice users choose when to start, so the touch-only selection timeout is disabled.
+        lastToggle = 0L
+        return pill.topic
+    }
+
+    /** Starts with the current selections, or skips topics entirely. */
+    fun startFromVoice(skipTopics: Boolean) {
+        if (!active || closeAt >= 0) return
+        if (skipTopics) {
+            pills.forEach { it.on = false }
+            custom.clear()
+        }
+        beginClose(android.os.SystemClock.uptimeMillis())
     }
 
     private val bornMs = android.os.SystemClock.uptimeMillis()
@@ -111,7 +153,8 @@ class TopicPanel(context: Context) {
         } else {                                   // portrait: panel fills ~90% of the width
             k = w * 0.90f / 336f
             ox = w / 2f - 473f * k
-            oy = h * 0.38f - 305f * k
+            // The panel is raised 60% of its original vertical placement in portrait.
+            oy = h * 0.152f - 305f * k
         }
         val t = (now - bornMs) / 1000f
         canvas.save()
@@ -145,13 +188,6 @@ class TopicPanel(context: Context) {
         paint.color = Color.argb((235 * a).toInt(), 255, 255, 255)
         canvas.drawText("Start", 483f, 361f + 3f, paint)
 
-        // "+ Add anything else": outlined pill; the answer is spoken, not typed
-        paint.style = Paint.Style.STROKE; paint.strokeWidth = 0.8f
-        paint.color = Color.argb((190 * a).toInt(), 255, 255, 255)
-        canvas.drawRoundRect(addButton, 12.5f, 12.5f, paint)
-        paint.style = Paint.Style.FILL
-        paint.textSize = 6.4f
-        canvas.drawText("+ Add anything else", addButton.centerX(), 361f + 2.2f, paint)
         custom.forEachIndexed { i, name ->
             val cx = 480f + (i - (custom.size - 1) / 2f) * 56f
             val c = Palette.of(name.lowercase())
@@ -229,10 +265,10 @@ class TopicPanel(context: Context) {
         val rx = (x - ox) / k; val ry = (y - oy) / k
         if (closeAt >= 0) return false
         if (start.contains(rx, ry)) { beginClose(android.os.SystemClock.uptimeMillis()); return true }
-        if (addButton.contains(rx, ry)) { onAdd(); return true }
         pills.firstOrNull { rx in it.cx - 22.5f..it.cx + 22.5f && ry in it.cy - 9.5f..it.cy + 9.5f }
             ?.let { it.on = !it.on; lastToggle = android.os.SystemClock.uptimeMillis(); return true }
-        return rx in 307f..643f && ry in 218f..393f
+        // Let camera/object taps pass through empty glass areas of the launch panel.
+        return false
     }
 
     private companion object {
