@@ -34,8 +34,8 @@ export function loadConfig(env = process.env) {
       model: env.OPENROUTER_MODEL || "openrouter/free",
       visionModel: env.OPENROUTER_VISION_MODEL || env.OPENROUTER_MODEL || "openrouter/free",
       endpoint: "https://openrouter.ai/api/v1/chat/completions",
-      dailyRequests: positiveInt(env.OPENROUTER_DAILY_REQUEST_LIMIT, 10),
-      dailyTokens: positiveInt(env.OPENROUTER_DAILY_TOKEN_LIMIT, 5000),
+      dailyRequests: positiveInt(env.OPENROUTER_DAILY_REQUEST_LIMIT, 20),
+      dailyTokens: positiveInt(env.OPENROUTER_DAILY_TOKEN_LIMIT, 10000),
       capabilities: ["text", "image"],
     },
   };
@@ -52,9 +52,10 @@ export function loadConfig(env = process.env) {
     providers,
     priorities: {
       conversation: validOrder(env.IRIS_PROVIDER_PRIORITY, defaultOrder),
-      fast_chat: validOrder(env.IRIS_FAST_PRIORITY, ["gemini", "groq", "openrouter"]),
-      object_explanation: validOrder(env.IRIS_OBJECT_PRIORITY, defaultOrder),
+      fast_chat: validOrder(env.IRIS_FAST_PRIORITY, ["groq", "openrouter", "gemini"]),
+      object_explanation: validOrder(env.IRIS_OBJECT_PRIORITY, ["openrouter", "groq", "gemini"]),
       image_understanding: validOrder(env.IRIS_IMAGE_PRIORITY, ["gemini", "openrouter"]),
+      multi_ai: validOrder(env.IRIS_MULTI_AI_PRIORITY, defaultOrder),
     },
     redisUrl: env.UPSTASH_REDIS_REST_URL || "",
     redisToken: env.UPSTASH_REDIS_REST_TOKEN || "",

@@ -153,3 +153,61 @@ test("production gateway refuses to start without App Check", async () => {
   const unsafe = configFor({ NODE_ENV: "production", REQUIRE_APP_CHECK: "false", UPSTASH_REDIS_REST_URL: "https://redis.invalid", UPSTASH_REDIS_REST_TOKEN: "token" });
   assert.throws(() => createApplication({ config: unsafe }), /Production must require Firebase App Check/);
 });
+
+test("fast_chat activates Groq first and object_explanation activates OpenRouter first", async () => {
+  const config = configFor();
+  const calls = [];
+  const adapters = {
+    async gemini() { calls.push("gemini"); return { text: "from gemini", model: "g", usage: { inputTokens: 2, outputTokens: 2, totalTokens: 4 } }; },
+    async openAiCompatible(_p, name, model) {
+      calls.push(name);
+      return { text: `from ${name}`, model, usage: { inputTokens: 2, outputTokens: 2, totalTokens: 4 } };
+    },
+  };
+  const engine = new UnifiedAiEngine({ config, adapters, ledger: new MemoryUsageLedger(), sleep: async () => {} });
+  const fast = await engine.respond(raw({ task: "fast_chat" }));
+  const obj = await engine.respond(raw({ task: "object_explanation" }));
+  assert.equal(fast.provider, "groq");
+  assert.equal(obj.provider, "openrouter");
+  assert.deepEqual(calls, ["groq", "openrouter"]);
+});
+
+test("multi_ai activates all three AIs, merges distinct insights, and settles ledger for each", async () => {
+  const config = configFor();
+  const adapters = {
+    async gemini() {
+      return {
+        text: "IRIS uses on-device vision on Home.",
+        model: "g-model",
+        usage: { inputTokens: 10, outputTokens: 6, totalTokens: 16 },
+      };
+    },
+    async openAiCompatible(_p, name, model) {
+      if (name === "groq") {
+        return {
+          text: "IRIS uses on-device vision on Home. Groq powers low-latency fast chat replies.",
+          model,
+          usage: { inputTokens: 8, outputTokens: 10, totalTokens: 18 },
+        };
+      }
+      return {
+        text: "OpenRouter drives object card explanations and vision fallback.",
+        model,
+        usage: { inputTokens: 8, outputTokens: 9, totalTokens: 17 },
+      };
+    },
+  };
+  const ledger = new MemoryUsageLedger();
+  const engine = new UnifiedAiEngine({ config, adapters, ledger, sleep: async () => {} });
+  const result = await engine.respond(raw({ task: "multi_ai" }));
+  assert.deepEqual(result.contributors, ["gemini", "groq", "openrouter"]);
+  assert.equal(result.contributions.length, 3);
+  assert.match(result.text, /on-device vision on Home/);
+  assert.match(result.text, /Groq powers low-latency fast chat replies/);
+  assert.match(result.text, /OpenRouter drives object card explanations/);
+  assert.equal(result.usage.totalTokens, 51);
+  const report = await ledger.report(["gemini", "groq", "openrouter"]);
+  assert.equal(report.gemini.requests, 1);
+  assert.equal(report.groq.requests, 1);
+  assert.equal(report.openrouter.requests, 1);
+});

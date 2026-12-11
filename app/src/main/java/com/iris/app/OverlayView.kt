@@ -13,7 +13,7 @@ import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 enum class Mode { VISION, EXPLORE, CARDS, TEXT }
-enum class NavTab { EXPLORE, MEMORIES, DISCOVER, SETTINGS }
+enum class NavTab { HOME, EXPLORE, MEMORIES, DISCOVER, SETTINGS }
 
 /** A saved card floating on the wall. */
 data class Tile(
@@ -81,8 +81,9 @@ class OverlayView(context: Context) : View(context) {
     /** Header chip and mode bar stay hidden (bare camera) until a long press reveals them. */
     var chrome = false
         private set
-    var navTab = NavTab.DISCOVER
+    var navTab: NavTab? = NavTab.HOME
         private set
+    private var exploreMode = false
     private var longPressFired = false
     private val longPress = Runnable {
         longPressFired = true
@@ -118,7 +119,7 @@ class OverlayView(context: Context) : View(context) {
     private val bold = text.typeface
     private val medium = Typeface.createFromAsset(context.assets, "fonts/jost_medium.ttf")
     private val navIcons = listOf(
-        R.drawable.nav_explore, R.drawable.nav_memories,
+        R.drawable.nav_home, R.drawable.nav_explore, R.drawable.nav_memories,
         R.drawable.nav_discover, R.drawable.nav_settings
     ).map { BitmapFactory.decodeResource(resources, it) }
     private val navIconPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
@@ -213,7 +214,15 @@ class OverlayView(context: Context) : View(context) {
 
     fun wall(t: List<Tile>) { tiles = t; invalidate() }
 
-    fun setNavTab(tab: NavTab) { navTab = tab; invalidate() }
+    fun setNavTab(tab: NavTab?) { navTab = tab; invalidate() }
+
+    fun setExploreMode(active: Boolean) {
+        if (exploreMode != active) {
+            exploreMode = active
+            if (!active) showNearbyCarousel = false
+            invalidate()
+        }
+    }
 
     fun focusCard(id: Int) { focusedId = id; invalidate() }
 
@@ -433,9 +442,10 @@ class OverlayView(context: Context) : View(context) {
             if (e.actionMasked == MotionEvent.ACTION_DOWN && bar.contains(e.x, e.y)) {
                 val slot = ((e.x - bar.left) / bar.width() * NavTab.values().size).toInt()
                     .coerceIn(0, NavTab.values().lastIndex)
-                navTab = NavTab.values()[slot]
+                val tab = NavTab.values()[slot]
+                navTab = tab
                 opened = null
-                onNavigate(navTab)
+                onNavigate(tab)
                 performClick()
                 return true
             }
@@ -446,14 +456,15 @@ class OverlayView(context: Context) : View(context) {
             nearbyDragging = false
             val slot = ((e.x - bar.left) / bar.width() * NavTab.values().size).toInt()
                 .coerceIn(0, NavTab.values().lastIndex)
-            navTab = NavTab.values()[slot]
+            val tab = NavTab.values()[slot]
+            navTab = tab
             opened = null
-            onNavigate(navTab)
+            onNavigate(tab)
             invalidate()
             performClick()
             return true
         }
-        if (nearbyCards.isNotEmpty() && showNearbyCarousel && !intro.active) {
+        if (nearbyCards.isNotEmpty() && showNearbyCarousel && (navTab == NavTab.EXPLORE || exploreMode) && !intro.active) {
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     touchStartX = e.x
@@ -555,8 +566,9 @@ class OverlayView(context: Context) : View(context) {
             } else if (searchArea.contains(e.x, e.y)) onLibrary()
             else opened = tiles.lastOrNull { area(it).contains(e.x, e.y) }
         } else {
-            val showCardsTap = !nearbyHitShowCards.isEmpty && nearbyHitShowCards.contains(e.x, e.y)
-            val location = locationAreas.lastOrNull { it.second.contains(e.x, e.y) }
+            val inExplore = navTab == NavTab.EXPLORE || exploreMode
+            val showCardsTap = inExplore && !nearbyHitShowCards.isEmpty && nearbyHitShowCards.contains(e.x, e.y)
+            val location = if (inExplore) locationAreas.lastOrNull { it.second.contains(e.x, e.y) } else null
             val close = closeAreas.lastOrNull { it.second.contains(e.x, e.y) }
             val card = cardAreas.lastOrNull { it.second.contains(e.x, e.y) }
             val save = saveAreas.lastOrNull { it.second.contains(e.x, e.y) }
@@ -570,7 +582,7 @@ class OverlayView(context: Context) : View(context) {
                     }
                 }
                 location != null -> onLocationSelect(location.first)
-                fx.hit(e.x, e.y)?.let { id -> onMarkerTap(id); true } == true -> {}
+                navTab == NavTab.DISCOVER && !inExplore && fx.hit(e.x, e.y)?.let { id -> onMarkerTap(id); true } == true -> {}
                 share != null -> onShare("${share.first.title}: ${share.first.body}")
                 save != null -> onSave(save.first)
                 speak != null -> onSpeak(speak.first)
@@ -686,13 +698,17 @@ class OverlayView(context: Context) : View(context) {
             label(canvas, caption,
                 b.rect.left, b.rect.top - 28 * dp, line.color)
         }
-        drawExploreMap(canvas)
-        val globeAlpha = if (exploreTransitionAt == 0L) 1f else
-            (1f - (now - exploreTransitionAt) / 850f).coerceIn(0f, 1f)
-        if (exploreGlobeVisible) drawExploreGlobe(canvas, exploreGlobeX, exploreGlobeY, 1f)
-        else if (globeAlpha > 0f && exploreTransitionAt != 0L)
-            drawExploreGlobe(canvas, exploreGlobeX, exploreGlobeY, globeAlpha)
-        fx.draw(canvas, width, height, now)
+        val inExplore = navTab == NavTab.EXPLORE || exploreMode
+        val inDiscover = navTab == NavTab.DISCOVER && !inExplore && !intro.active
+        if (inExplore) {
+            drawExploreMap(canvas)
+            val globeAlpha = if (exploreTransitionAt == 0L) 1f else
+                (1f - (now - exploreTransitionAt) / 850f).coerceIn(0f, 1f)
+            if (exploreGlobeVisible) drawExploreGlobe(canvas, exploreGlobeX, exploreGlobeY, 1f)
+            else if (globeAlpha > 0f && exploreTransitionAt != 0L)
+                drawExploreGlobe(canvas, exploreGlobeX, exploreGlobeY, globeAlpha)
+        }
+        if (inDiscover) fx.draw(canvas, width, height, now)
         // The focused card is drawn last so it sits on top
         cards.sortedBy { it.id == focusedId }.forEach { drawCard(canvas, it, registerHit = true) }
 
@@ -716,10 +732,12 @@ class OverlayView(context: Context) : View(context) {
         }
 
         drawWall(canvas)
-        drawLocationPins(canvas)
-        if (nearbyCards.isNotEmpty()) drawNearbyCarousel(canvas, tSec)
+        if (inExplore) {
+            drawLocationPins(canvas)
+            if (nearbyCards.isNotEmpty()) drawNearbyCarousel(canvas, tSec)
+        }
         intro.draw(canvas, width, height, now)
-        val latest = if (mode == Mode.CARDS || exploreMapCorners != null || nearbyCards.isNotEmpty()) null else
+        val latest = if (mode == Mode.CARDS || inExplore || exploreMapCorners != null || nearbyCards.isNotEmpty()) null else
             cards.firstOrNull { it.id == focusedId } ?: cards.maxByOrNull { it.id }
         if (latest != null) {
             drawCaption(canvas, latest.x, latest.y,
@@ -727,7 +745,7 @@ class OverlayView(context: Context) : View(context) {
                 latest.topic.ifEmpty { Knowledge.facts[latest.obj.ifEmpty { latest.title.lowercase() }]?.title ?: "Explore" }
                     .replaceFirstChar { it.uppercase() })
             rects[latest.id]?.let { drawIriSubtitle(canvas, it, tSec) }
-        } else if (note != null && !intro.active && exploreMapCorners == null && nearbyCards.isEmpty()) {
+        } else if (note != null && !intro.active && !inExplore && exploreMapCorners == null && nearbyCards.isEmpty()) {
             // no card yet: Iri sits left of centre and talks, as in frames 42-51 of the capture
             drawIriSubtitle(canvas, RectF(width * 0.12f, height * 0.58f, width * 0.12f + 1f, height * 0.58f + 1f), tSec)
         }
@@ -735,9 +753,9 @@ class OverlayView(context: Context) : View(context) {
         if (latest == null && intro.active) note?.let { drawNote(canvas, it, tSec) }
         drawBar(canvas)
 
-        if (dismissing.isNotEmpty() || note != null || latest != null || fx.active ||
-            (exploreTransitionAt != 0L && now - exploreTransitionAt < 850L) ||
-            (nearbyCards.isNotEmpty() && showNearbyCarousel && (abs(nearbyTarget - nearbyScroll) > 0.002f || nearbyDragging))) {
+        if (dismissing.isNotEmpty() || note != null || latest != null || (inDiscover && fx.active) ||
+            (inExplore && exploreTransitionAt != 0L && now - exploreTransitionAt < 850L) ||
+            (inExplore && nearbyCards.isNotEmpty() && showNearbyCarousel && (abs(nearbyTarget - nearbyScroll) > 0.002f || nearbyDragging))) {
             postInvalidateOnAnimation()
         }
     }
@@ -941,18 +959,19 @@ class OverlayView(context: Context) : View(context) {
         line.color = Theme.edge; line.strokeWidth = dp
         canvas.drawRoundRect(bar, 34 * dp, 34 * dp, line)
         val slot = bar.width() / NavTab.values().size
+        val halfPill = min(34 * dp, slot * 0.44f)
         NavTab.values().forEachIndexed { i, tab ->
-            val on = NavTab.values()[i] == navTab
+            val on = tab == navTab
             val cx = bar.left + slot * (i + 0.5f)
             val cy = bar.centerY()
-            if (on) {
+            if (on && tab != NavTab.HOME) {
                 fill.color = Theme.blush
                 canvas.drawRoundRect(
-                    cx - 34 * dp, cy - 16 * dp, cx + 34 * dp, cy + 16 * dp,
+                    cx - halfPill, cy - 16 * dp, cx + halfPill, cy + 16 * dp,
                     16 * dp, 16 * dp, fill
                 )
             }
-            icon(canvas, i, cx, cy, if (on) Theme.ink else Theme.blush)
+            icon(canvas, i, cx, cy, if (on && tab != NavTab.HOME) Theme.ink else Theme.blush)
         }
     }
 

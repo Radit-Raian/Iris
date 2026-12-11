@@ -13,7 +13,13 @@ import android.widget.TextView
 
 /** App settings kept in the existing IRIS palette and type system. */
 object SettingsPanel {
-    fun show(activity: Activity, ai: AiClient, onVoice: () -> Unit, onClearMemory: () -> Unit) {
+    fun show(
+        activity: Activity,
+        ai: AiClient,
+        onVoice: () -> Unit,
+        onClearMemory: () -> Unit,
+        onDismiss: () -> Unit = {}
+    ) {
         val dp = activity.resources.displayMetrics.density
         fun px(value: Int) = (value * dp).toInt()
         val medium = Typeface.createFromAsset(activity.assets, "fonts/jost_medium.ttf")
@@ -30,7 +36,7 @@ object SettingsPanel {
         page.addView(label("Settings", 28f, bold, Theme.blush))
         page.addView(label("Assistant connection", 18f, bold, Theme.gold).apply { setPadding(0, px(18), 0, px(6)) })
         page.addView(label(
-            if (ai.isConfigured) "Gateway URL saved. Gemini is preferred when provider credentials and App Check are configured on the server; Groq and OpenRouter can provide fallbacks."
+            if (ai.isConfigured) "Gateway URL saved. All three AIs are active through the gateway: Gemini handles deep conversations and image crops, Groq handles fast chat, and OpenRouter handles object cards and fallback—while Iri learns from all three on-device."
             else "AI gateway not connected. Cloud answers need a secure gateway URL; built-in and offline features still work.",
             14f, medium, Color.LTGRAY
         ))
@@ -50,7 +56,7 @@ object SettingsPanel {
             setOnClickListener {
                 if (ai.setGatewayUrl(endpoint.text.toString())) {
                     AlertDialog.Builder(activity).setMessage(
-                        if (ai.isConfigured) "Gateway address saved. Iri will use Gemini first when the service is available."
+                        if (ai.isConfigured) "Gateway address saved. Gemini, Groq, and OpenRouter will actively share tasks and fallbacks when the service is available."
                         else "Cloud AI disabled. The on-device and offline features remain available."
                     ).setPositiveButton("Okay", null).show()
                 } else {
@@ -91,6 +97,7 @@ object SettingsPanel {
             background = Theme.round(Theme.blush, 26 * dp)
             setOnClickListener { dialog.dismiss() }
         }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(16) })
+        dialog.setOnDismissListener { onDismiss() }
         dialog.setContentView(ScrollView(activity).apply { addView(page) })
         dialog.show()
     }

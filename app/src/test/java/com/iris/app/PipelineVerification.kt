@@ -160,6 +160,23 @@ object PipelineVerification {
         println("PASS [DistanceParser]: explicit, word, decimal and bare wider-search distances verified")
     }
 
+    private fun verifyAppKnowledge() {
+        val overview = AppKnowledge.answer("What are the pros and cons of IRIS?")
+        check(overview != null && overview.contains("Home") && overview.contains("Overall pros")) { "overview pros/cons" }
+        val home = AppKnowledge.answer("How do I navigate to the home screen and what are its pros and cons?")
+        check(home != null && home.contains("Home") && home.contains("Pros:") && home.contains("Cons:")) { "home nav + pros/cons" }
+        val explore = AppKnowledge.answer("What are the pros and cons of Explore in IRIS?")
+        check(explore != null && explore.contains("OpenStreetMap") && explore.contains("Cons:")) { "explore pros/cons" }
+        val groq = AppKnowledge.answer("What are the pros and cons of Groq?")
+        check(groq != null && groq.contains("Groq") && groq.contains("text-only")) { "groq pros/cons" }
+        val ais = AppKnowledge.answer("Compare the AI models in IRIS")
+        check(ais != null && ais.contains("Gemini") && ais.contains("Groq") && ais.contains("OpenRouter")) { "ai comparison" }
+        val learning = AppKnowledge.answer("How does Iri learn from the other AIs?")
+        check(learning != null && learning.contains("Gemini") && learning.contains("Groq") && learning.contains("OpenRouter")) { "learning" }
+        check(AppKnowledge.answer("What is the weather in Tokyo?") == null) { "non-app query should not match AppKnowledge" }
+        println("PASS [AppKnowledge]: navigation, pros/cons, AI providers, and learning answers verified")
+    }
+
     private fun runBenchmark() {
         val w = 640
         val h = 480
@@ -217,6 +234,7 @@ object PipelineVerification {
         verifyKnowledgeAndFormulas()
         verifySwipeDetector()
         verifyDistanceParser()
+        verifyAppKnowledge()
         runBenchmark()
     }
 }

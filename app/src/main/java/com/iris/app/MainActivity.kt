@@ -112,6 +112,8 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
     private lateinit var guide: Guide
     @Volatile private var explorePromptActive = false
     @Volatile private var nearbyExploreActive = false
+    @Volatile private var tabBeforeOverlay: NavTab? = NavTab.HOME
+    @Volatile private var pendingPlaceSuggestion: String? = null
     private class ExploreMapPlacement(
         val centerX: Float, val centerY: Float, val centerZ: Float,
         val rightX: Float, val rightZ: Float, val forwardX: Float, val forwardZ: Float
@@ -284,7 +286,11 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
                     nearbySearchId++
                     nearbySearchLabel = ""
                 }
-                if (::hud.isInitialized) hud.clearNearby()
+                if (::hud.isInitialized) {
+                    hud.setExploreMode(false)
+                    hud.clearNearby()
+                    if (hud.navTab == NavTab.EXPLORE) hud.setNavTab(NavTab.HOME)
+                }
                 dismissExploreGlobe()
             }
         )
@@ -332,6 +338,15 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
         }
         hud.onMode = { m ->
             mode = m
+            if (m != Mode.VISION) {
+                stopDiscover()
+                nearbyExploreActive = false
+                if (::hud.isInitialized) {
+                    hud.setExploreMode(false)
+                    hud.clearNearby()
+                    if (hud.navTab == NavTab.DISCOVER || hud.navTab == NavTab.EXPLORE) hud.setNavTab(NavTab.HOME)
+                }
+            }
             glView.queueEvent { clear() }
             if (m != Mode.CARDS) wallQuery = ""
             val count = store.search(wallQuery).size
@@ -381,44 +396,78 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
         }
     }
 
+    private fun clearExploreState() {
+        if (::guide.isInitialized) guide.clearPendingPrompt()
+        nearbyExploreActive = false
+        explorePromptActive = false
+        exploreMapRequestId++
+        exploreMapBitmap = null
+        if (::glView.isInitialized && !destroyed) glView.queueEvent {
+            exploreMapPlacement = null
+            explorePromptAnchor?.detach()
+            explorePromptAnchor = null
+            placeAnchors.forEach { it.anchor.detach() }
+            placeAnchors.clear()
+            exploreMapAnchors.forEach { it.detach() }
+            exploreMapAnchors.clear()
+            nearbySearchId++
+            nearbySearchLabel = ""
+        }
+        hud.setExploreMode(false)
+        hud.clearNearby()
+        hud.setExploreMap(null, null)
+        hud.setExploreGlobe(false)
+    }
+
     private fun navigate(tab: NavTab) {
+        if (tab != NavTab.SETTINGS && tab != NavTab.MEMORIES) {
+            tabBeforeOverlay = tab
+        } else if (hud.navTab != NavTab.SETTINGS && hud.navTab != NavTab.MEMORIES) {
+            tabBeforeOverlay = hud.navTab
+        }
+        if (tab != NavTab.SETTINGS && hud.intro.active) {
+            hud.intro.dismissImmediate()
+            interests = hud.selectedTopics()
+            cameraReadyAnnounced = true
+        }
         hud.setNavTab(tab)
         if (tab != NavTab.DISCOVER) stopDiscover()
         if (tab != NavTab.MEMORIES && Library.isOpen) Library.dismiss()
         when (tab) {
+            NavTab.HOME -> {
+                clearExploreState()
+                hud.switchTo(Mode.VISION)
+            }
             NavTab.EXPLORE -> {
-                if (!hud.intro.active) guide.beginExplorePrompt()
+                hud.setExploreMode(true)
+                guide.beginExplorePrompt()
             }
             NavTab.MEMORIES -> openMemories()
             NavTab.DISCOVER -> {
-                nearbyExploreActive = false
-                exploreMapRequestId++
-                exploreMapBitmap = null
-                if (::glView.isInitialized && !destroyed) glView.queueEvent {
-                    exploreMapPlacement = null
-                    placeAnchors.forEach { it.anchor.detach() }
-                    placeAnchors.clear()
-                    nearbySearchId++
-                    nearbySearchLabel = ""
-                }
-                hud.clearNearby()
-                hud.setExploreMap(null, null)
-                hud.setExploreGlobe(false)
+                clearExploreState()
                 hud.switchTo(Mode.VISION)
                 startDiscover()
             }
-            NavTab.SETTINGS -> SettingsPanel.show(
-                this, aiClient,
-                onVoice = {
-                    if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                        iri.startVoiceControl()
-                    } else askMic.launch(Manifest.permission.RECORD_AUDIO)
-                },
-                onClearMemory = {
-                    memory.clear()
-                    iri.say("I cleared your saved personal details and recent question list.")
-                }
-            )
+            NavTab.SETTINGS -> {
+                val restoreTab = if (nearbyExploreActive) NavTab.EXPLORE else (tabBeforeOverlay ?: NavTab.HOME)
+                SettingsPanel.show(
+                    this, aiClient,
+                    onVoice = {
+                        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                            iri.startVoiceControl()
+                        } else askMic.launch(Manifest.permission.RECORD_AUDIO)
+                    },
+                    onClearMemory = {
+                        memory.clear()
+                        iri.say("I cleared your saved personal details and recent question list.")
+                    },
+                    onDismiss = {
+                        if (::hud.isInitialized && hud.navTab == NavTab.SETTINGS) {
+                            hud.setNavTab(restoreTab)
+                        }
+                    }
+                )
+            }
         }
     }
 
@@ -434,6 +483,10 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
     }
 
     private fun openMemories(query: String = "", revealCarousel: Boolean = query.isNotBlank()) {
+        stopDiscover()
+        if (::hud.isInitialized && hud.navTab != NavTab.MEMORIES && hud.navTab != NavTab.SETTINGS) {
+            tabBeforeOverlay = hud.navTab
+        }
         hud.setNavTab(NavTab.MEMORIES)
         hud.memoriesMode = true
         if (::face.isInitialized) face.visibility = View.VISIBLE
@@ -460,7 +513,9 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
                 memoryCards = emptyList()
                 if (::hud.isInitialized) {
                     hud.memoriesMode = false
-                    if (hud.navTab == NavTab.MEMORIES) hud.setNavTab(NavTab.DISCOVER)
+                    if (hud.navTab == NavTab.MEMORIES) {
+                        hud.setNavTab(if (nearbyExploreActive) NavTab.EXPLORE else (tabBeforeOverlay ?: NavTab.HOME))
+                    }
                 }
                 if (::glView.isInitialized && !destroyed) glView.queueEvent {
                     memoryOriginPose = null
@@ -546,6 +601,17 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
     }
 
     private fun startNearbyExplore(showPrompt: Boolean = false) {
+        stopDiscover()
+        if (Library.isOpen) Library.dismiss()
+        if (::hud.isInitialized) {
+            if (hud.intro.active) {
+                hud.intro.dismissImmediate()
+                interests = hud.selectedTopics()
+                cameraReadyAnnounced = true
+            }
+            hud.setNavTab(NavTab.EXPLORE)
+            hud.setExploreMode(true)
+        }
         nearbyExploreActive = true
         exploreMapRequestId++
         if (mode != Mode.VISION) hud.switchTo(Mode.VISION)
@@ -839,9 +905,9 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
             val shown = boxes
             seen = shown.map { it.name }.distinct()
             val mapPins = if (tracking && nearbyExploreActive) projectNearbyPlaces(camera) else emptyList()
-            val markerViews = if (tracking && discovering) projectMarkers(camera) else emptyList()
+            val markerViews = if (tracking && discovering && !nearbyExploreActive) projectMarkers(camera) else emptyList()
             val mapCorners = if (tracking && nearbyExploreActive) projectExploreMap(camera) else null
-            val globe = if (tracking && explorePromptActive) explorePromptAnchor?.let { projectAnchor(camera, it) } else null
+            val globe = if (tracking && explorePromptActive && nearbyExploreActive) explorePromptAnchor?.let { projectAnchor(camera, it) } else null
             val memoryPositions = if (tracking && memoriesActive) projectMemoryAnchors(camera) else emptyMap()
             if (!destroyed) runOnUiThread {
                 if (!destroyed) {
@@ -1060,23 +1126,26 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
             val prompt = "Explain ${name} briefly and clearly${p.topic.takeIf { it.isNotBlank() }?.let { " with a connection to $it" } ?: ""}."
             val messages = conversation.begin(prompt)
             val generated = if (hasNetwork) aiClient.reply(
-                "object_explanation", messages, memory.contextForAssistant()
+                "object_explanation", messages, assistantContext()
             ) else null
             val online = if (hasNetwork && generated == null) Info.search(name) ?: Info.online(name) else null
             if (destroyed) return@execute
             if (generated != null) {
                 p.body = generated.text
+                learnReply(name, generated)
                 conversation.finish(generated.text)
             } else if (online != null) {
                 p.body = "${online.second}\n${online.first}"
                 conversation.finish(online.second)
-            } else if (!hasNetwork) {
-                assistant.connectivityUpdate(false)?.let { msg ->
-                    if (!destroyed) runOnUiThread { if (!destroyed) { iri.noteQuietly(msg); hideNoteLater() } }
-                }
-                conversation.finish(body)
             } else {
-                conversation.finish(body)
+                val learned = memory.recallLearned(name)
+                if (learned != null) p.body = learned
+                if (!hasNetwork) {
+                    assistant.connectivityUpdate(false)?.let { msg ->
+                        if (!destroyed) runOnUiThread { if (!destroyed) { iri.noteQuietly(msg); hideNoteLater() } }
+                    }
+                }
+                conversation.finish(learned ?: body)
             }
             val wait = 1200L - (SystemClock.uptimeMillis() - started)
             if (wait > 0) Thread.sleep(wait)
@@ -1101,6 +1170,17 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
 
     private fun startDiscover() {
         stopDiscover()
+        nearbyExploreActive = false
+        explorePromptActive = false
+        exploreMapRequestId++
+        exploreMapBitmap = null
+        if (::hud.isInitialized) {
+            hud.setExploreMode(false)
+            hud.clearNearby()
+            hud.setExploreMap(null, null)
+            hud.setExploreGlobe(false)
+            hud.setNavTab(NavTab.DISCOVER)
+        }
         discovering = true
         discoverOpened = 0
         iri.say("There are a few things around you worth a look. Hold steady while I send out a ping.")
@@ -1267,13 +1347,16 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
             val prompt = "About ${from.obj}: $said"
             val messages = conversation.begin(prompt)
             val generated = if (online) aiClient.reply(
-                "object_explanation", messages, memory.contextForAssistant()
+                "object_explanation", messages, assistantContext("${from.obj} $said")
             ) else null
+            if (generated != null) learnReply("${from.obj} $said", generated)
             val found = if (online && generated == null) Info.search("${from.obj} $topic") else null
+            val learned = if (generated == null && found == null) memory.recallLearned("${from.obj} $said", from.obj) else null
             val fact = Knowledge.facts[from.obj]?.text
             val explanation = when {
                 generated != null -> generated.text
                 found != null -> found.second
+                learned != null -> learned
                 fact != null -> "$fact I can't look up $topic without a connection."
                 else -> "I couldn't find more about ${from.obj} and $topic yet."
             }
@@ -1510,7 +1593,12 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
         val asksForMemoryExperience = Regex("\\b(food(?:\\s+experience)?|experience)\\b").containsMatchIn(q) &&
             Regex("\\b(show|see|view|watch|look|find|search|open|display|get|pull|bring|wanna|want|photos?|photoes?|pictures?|images?|cards?|memories)\\b").containsMatchIn(q)
         val asksForMemories = asksForKnownMemoryRegion || asksForMemoryExperience ||
-            Regex("\\b(?:my|saved|previous|all)\\s+(?:photoes?|photos?|pictures?|images?|cards?)\\b|\\b(?:show|see|view|find|search|open|display)\\b.*\\b(?:photoes?|photos?|pictures?|images?)\\b|\\b(?:photoes?|photos?|pictures?|images?)\\b|\\bmemories\\b|\\b(how many|count|number of)\\b.*\\bcards?\\b|\\b(?:what|where|which)\\b.*\\b(?:saved|save|remembered)\\b.*\\bcards?\\b|\\b(?:what|where|which)\\b.*\\b(?:save|saved|remember)\\b.*\\babout\\b|\\bcards? about\\b")
+            Regex("\\b(?:my|saved|previous|all)\\s+(?:photoes?|photos?|pictures?|images?|cards?|memories)\\b|" +
+                "\\b(?:show|see|view|find|search|open|display|pull|bring)\\b.*\\b(?:photoes?|photos?|pictures?|images?|memories)\\b|" +
+                "^\\s*(?:memories|my cards?|saved cards?|library)\\s*$|" +
+                "\\b(how many|count|number of)\\b.*\\bcards?\\b|" +
+                "\\b(?:what|where|which)\\b.*\\b(?:saved|save|remembered)\\b.*\\bcards?\\b|" +
+                "\\b(?:what|where|which)\\b.*\\b(?:save|saved|remember)\\b.*\\babout\\b|\\bcards? about\\b")
                 .containsMatchIn(q)
         if (asksForMemories) {
             val countQuestion = Regex("\\b(how many|count|number of)\\b.*\\bcards?\\b").containsMatchIn(q)
@@ -1523,12 +1611,33 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
             return
         }
         if (handleTopicCommand(q)) return
-        val appCommand = Regex("\\b(remove|delete|save|remember|clear|dismiss|close|share|open|add (?:a )?(?:topic|interest)|switch to|go back|return to|explore|vision|camera|text|cards?|read text|my cards|saved cards|library)\\b")
+        val appCommand = Regex("\\b(remove|delete|save|remember|clear|dismiss|close|share|open|add (?:a )?(?:topic|interest)|switch to|go back|return to|(?:go|back to|open|show) home(?:\\s*screen)?|vision|camera|text mode|read text|my cards|saved cards|library)\\b")
             .containsMatchIn(q)
+        pendingPlaceSuggestion?.let { suggestedCategory ->
+            val wantsNearby = Regex("\\b(nearest|nearby|closest|find|search|go|go there|coffee shop|cafe|restaurant|shop|park|pharmacy|hospital|second|explore|show me|yes|yeah|yep|sure|okay|ok|please|let's go|lets go)\\b").containsMatchIn(q)
+            val wantsMakeOrDecline = Regex("\\b(make|brew|recipe|at home|cook|diy|first|no|nope|neither|never mind)\\b").containsMatchIn(q)
+            if (wantsNearby && !wantsMakeOrDecline) {
+                pendingPlaceSuggestion = null
+                guide.searchNearby(suggestedCategory)
+                return
+            }
+            if (wantsMakeOrDecline) {
+                pendingPlaceSuggestion = null
+                if (Regex("^\\s*(no|nope|neither|never mind)\\s*$").matches(q)) {
+                    iri.say("Okay, just let me know if you change your mind.")
+                    return
+                }
+            }
+        }
         // General questions should be answered even while the intro, topic entry,
         // or a card follow-up is active. Otherwise those modes consume the utterance.
-        if (guide.handle(q)) return
-        AppKnowledge.answer(q)?.let { iri.say(it); return }
+        if (guide.handle(q)) {
+            pendingPlaceSuggestion = null
+            return
+        }
+        if (!aiClient.isConfigured || !Info.isOnline(this)) {
+            AppKnowledge.answer(q)?.let { iri.say(it); return }
+        }
         if (changingTopic && !appCommand) {
             changingTopic = false
             val topic = q.trim().trimEnd('.', '!', '?')
@@ -1627,25 +1736,28 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
                     runOnUiThread { iri.say("Open a card first, then ask me to save it.") }
                 }
             }
-            has("my card", "saved", "find", "search") -> {
+            has("my card", "saved card") ||
+                (has("find", "search") && has("card", "memory", "memories", "photo", "saved")) -> {
                 val topic = MemorySamples.extractQueryTerms(q).joinToString(" ")
                 openMemories(topic)
             }
-            has("cards", "library", "memories") -> openMemories()
-            has("settings") -> navigate(NavTab.SETTINGS)
-            has("discover") -> navigate(NavTab.DISCOVER)
-            has("explore") -> navigate(NavTab.EXPLORE)
-            has("text", "read text", "read this") -> hud.switchTo(Mode.TEXT).also {
+            Regex("^\\s*(?:open|show|view|my|navigate to|take me to|go to)?\\s*(?:cards|library|memories)\\s*$").matches(q) -> openMemories()
+            Regex("^\\s*(?:open|show|go to|back to|navigate(?: to)?|take me(?: to)?|switch to)?\\s*home(?:\\s*screen)?\\s*$").matches(q) -> navigate(NavTab.HOME)
+            Regex("^\\s*(?:open|show|go to|navigate to|take me to|switch to)?\\s*settings\\s*$").matches(q) -> navigate(NavTab.SETTINGS)
+            Regex("^\\s*(?:open|start|switch to|go to|navigate to|take me to)?\\s*discover(?:\\s+mode)?\\s*$").matches(q) -> navigate(NavTab.DISCOVER)
+            Regex("^\\s*(?:open|start|switch to|go to|navigate to|take me to)?\\s*explore(?:\\s+mode)?\\s*$").matches(q) -> navigate(NavTab.EXPLORE)
+            Regex("\\b(text mode|switch to text|read text|read this)\\b").containsMatchIn(q) -> hud.switchTo(Mode.TEXT).also {
                 iri.say(assistant.onModeChanged(Mode.TEXT, store.all().size))
             }
-            has("vision", "camera", "back to camera") -> hud.switchTo(Mode.VISION).also {
+            has("vision", "camera", "back to camera") && !has("what", "how", "why") -> {
+                navigate(NavTab.HOME)
                 iri.say(assistant.onModeChanged(Mode.VISION, store.all().size))
             }
-            has("close", "clear", "dismiss") -> {
+            has("close", "clear", "dismiss") && (q.split(Regex("\\s+")).size <= 4 || has("card", "map", "everything", "all")) -> {
                 glView.queueEvent { clear() }
                 iri.say("Cleared.")
             }
-            has("what do you see", "what is this", "what's this", "look") -> {
+            Regex("\\b(what do you see|what is this|what's this|look around|what are you looking at)\\b").containsMatchIn(q) -> {
                 val names = seen
                 if (names.isEmpty()) iri.say("I don't recognise anything yet. Show me something closer.")
                 else {
@@ -1735,24 +1847,120 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
         iri.say("Changed your topic to $name.")
     }
 
+    private fun learnReply(topicOrQuestion: String, reply: AiReply) {
+        if (reply.contributions.isNotEmpty()) {
+            reply.contributions.forEach { c ->
+                memory.learnFromAi(topicOrQuestion, c.text, c.provider, c.model)
+            }
+        } else {
+            memory.learnFromAi(topicOrQuestion, reply.text, reply.provider, reply.model)
+        }
+    }
+
+    private fun assistantContext(query: String = ""): String {
+        val parts = mutableListOf<String>()
+        val activeDest = when {
+            memoriesActive -> "Memories"
+            nearbyExploreActive -> "Explore (nearby places)"
+            discovering -> "Discover"
+            mode == Mode.TEXT -> "Text"
+            else -> "Home (camera)"
+        }
+        parts += "Current mode: $activeDest."
+        if (interests.isNotEmpty()) parts += "Selected topics: ${interests.joinToString(", ")}."
+        val visibleObjects = seen.filter { it != "person" }.distinct()
+        if (visibleObjects.isNotEmpty()) parts += "Objects in camera view: ${visibleObjects.take(5).joinToString(", ")}."
+        if (query.isNotBlank()) {
+            AppKnowledge.answer(query)?.let { parts += "IRIS reference: ${it.take(360)}" }
+        }
+        val userMem = memory.contextForAssistant()
+        if (userMem.isNotBlank()) parts += userMem
+        val learnedMem = memory.learnedContextFor(query, visibleObjects)
+        if (learnedMem.isNotBlank()) parts += "Learned from AIs: $learnedMem"
+        return parts.joinToString(" ").take(980)
+    }
+
+    private fun inferPlaceCategoryFromReply(question: String, reply: String): String? {
+        val combined = "$question $reply".lowercase()
+        val offersNearby = Regex("\\b(nearest|nearby|closest|explore|find|search for|go to)\\b").containsMatchIn(reply.lowercase())
+        if (!offersNearby) return null
+        return when {
+            Regex("\\b(coffee\\s*shops?|cafes?|coffee|tea)\\b").containsMatchIn(combined) -> "cafes"
+            Regex("\\b(restaurants?|diners?|eateries|food)\\b").containsMatchIn(combined) -> "restaurants"
+            Regex("\\b(pharmac(?:y|ies)|chemists?|drugstores?)\\b").containsMatchIn(combined) -> "pharmacies"
+            Regex("\\b(hospitals?|clinics?)\\b").containsMatchIn(combined) -> "hospitals"
+            Regex("\\b(parks?|gardens?)\\b").containsMatchIn(combined) -> "parks"
+            Regex("\\b(hotels?|hostels?)\\b").containsMatchIn(combined) -> "hotels"
+            Regex("\\b(museums?|galleries)\\b").containsMatchIn(combined) -> "museums"
+            Regex("\\b(supermarkets?|grocery|shops?|malls?)\\b").containsMatchIn(combined) -> "shops"
+            else -> null
+        }
+    }
+
+    private fun smartLocalSuggestion(question: String): String? {
+        val q = question.lowercase()
+        val wantsSomething = Regex("\\b(want|would like|feel like|craving|need|having|have|get|drink|eat|grab)\\b").containsMatchIn(q)
+        if (!wantsSomething) return null
+        return when {
+            Regex("\\b(coffee|espresso|latte|cappuccino|americano)\\b").containsMatchIn(q) -> {
+                pendingPlaceSuggestion = "cafes"
+                "Sounds lovely. Would you like quick tips to make a cup of coffee yourself, or should I find the nearest coffee shops for you?"
+            }
+            Regex("\\b(tea|chai|matcha)\\b").containsMatchIn(q) -> {
+                pendingPlaceSuggestion = "cafes"
+                "That sounds relaxing. Would you like tips to brew tea at home, or should I search for the nearest tea and coffee spots?"
+            }
+            Regex("\\b(hungry|lunch|dinner|breakfast|meal|food|snack|eat)\\b").containsMatchIn(q) -> {
+                pendingPlaceSuggestion = "restaurants"
+                "Would you like a quick recipe idea to make something yourself, or should I find the nearest restaurants for you?"
+            }
+            Regex("\\b(medicine|pharmacy|headache|cold|painkiller|bandage)\\b").containsMatchIn(q) -> {
+                pendingPlaceSuggestion = "pharmacies"
+                "Should I find the nearest pharmacies for you right now?"
+            }
+            Regex("\\b(walk|fresh air|relax outside|park)\\b").containsMatchIn(q) -> {
+                pendingPlaceSuggestion = "parks"
+                "Would you like me to find the nearest parks for a walk?"
+            }
+            else -> null
+        }
+    }
+
     private fun answer(topic: String, lead: String, question: String = topic) {
         net.execute {
             if (destroyed) return@execute
             val online = Info.isOnline(this)
             val messages = conversation.begin(question)
-            val task = if (question.length <= 90 && Regex("\\b(quick|brief|short answer|in one sentence|simply|just tell me)\\b")
-                    .containsMatchIn(question.lowercase())) "fast_chat" else "conversation"
+            val qLower = question.lowercase()
+            val task = when {
+                Regex("\\b(ask all ais?|all (?:three )?ais?|second opinion|compare ais?|collaborate|multi ai|everyone)\\b")
+                    .containsMatchIn(qLower) -> "multi_ai"
+                question.length <= 105 && (
+                    Regex("\\b(quick|brief|short answer|in one sentence|simply|just tell me)\\b").containsMatchIn(qLower) ||
+                        !Regex("\\b(pros?|cons?|compare|comparison|difference|in detail|step by step|explain.*why)\\b").containsMatchIn(qLower)
+                    ) -> "fast_chat"
+                else -> "conversation"
+            }
             val generated = if (online) aiClient.reply(
-                task, messages, memory.contextForAssistant()
+                task, messages, assistantContext(question)
             ) else null
-            val remote = if (online && generated == null) {
+            if (generated != null) learnReply(question, generated)
+            val appHelp = if (generated == null) AppKnowledge.answer(question) else null
+            val localSuggestion = if (generated == null && appHelp == null) smartLocalSuggestion(question) else null
+            val learned = if (generated == null && appHelp == null && localSuggestion == null) {
+                memory.recallLearned(question, topic)
+            } else null
+            val remote = if (online && generated == null && appHelp == null && localSuggestion == null && learned == null) {
                 Info.search(question)?.second ?: Info.search(topic)?.second ?: Info.online(topic)?.second
             } else null
-            val reply = generated?.text ?: remote
+            val reply = generated?.text ?: appHelp ?: localSuggestion ?: learned ?: remote
                 ?: Knowledge.facts[topic]?.text
                 ?: store.search(topic).firstOrNull()?.let { spoken(it.body) }
                 ?: if (!online) "I don't have a reliable answer stored for that while we're offline. I can still recognize objects, explain built-in facts, and open your saved cards."
                 else "I don't have a reliable answer for that yet. Try asking in a different way, or ask me about an object or a place."
+            if (generated != null) {
+                pendingPlaceSuggestion = inferPlaceCategoryFromReply(question, generated.text)
+            }
             conversation.finish(reply)
             if (!destroyed) runOnUiThread { if (!destroyed) iri.say(lead + reply) }
         }
@@ -1780,8 +1988,9 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
                     val userText = "${question.trim()}. The selected object was detected as ${selected.name}."
                     val messages = conversation.begin(userText)
                     val result = aiClient.reply(
-                        "image_understanding", messages, memory.contextForAssistant(), image
+                        "image_understanding", messages, assistantContext(question), image
                     )
+                    if (result != null) learnReply("${selected.name} $question", result)
                     val reply = result?.text ?: Knowledge.facts[selected.name]?.text
                         ?: "I couldn't reach image analysis just now. I haven't changed your card."
                     conversation.finish(reply)

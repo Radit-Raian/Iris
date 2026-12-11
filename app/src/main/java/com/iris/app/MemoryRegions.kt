@@ -18,24 +18,24 @@ data class MemoryRegion(
 
 object MemorySamples {
     private val photoCaptions = mapOf(
-        "bangkok.jpeg" to "City lights shimmer below on a night flight.",
-        "bogura.jpg" to "A crowd gathers beneath flags.",
-        "chattogram.jpg" to "Still water rests beneath a green canopy.",
-        "chattogram_2.jpeg" to "A shaded path winds through dense greenery.",
-        "dhaka.jpg" to "A flower silhouette against the evening sky.",
-        "dhaka_2.jpg" to "The moon hangs over the city at night.",
-        "hanoi.jpeg" to "A Hanoi food experience at a shared table.",
-        "hanoi_2.jpeg" to "A glowing lantern warms the evening.",
-        "hanoi_3.jpeg" to "A bright garden opens to the blue sky.",
-        "moscow.jpg" to "A quiet field beneath a cloudy sky.",
-        "pabna.jpg" to "Flowers and palms beside the road.",
-        "sirajganj.jpg" to "An old gate framed in black and white.",
-        "sochi.jpg" to "Palm trees rise above the waterfront.",
-        "sylhet.jpg" to "The moon glows over a quiet skyline.",
-        "sylhet_2.jpeg" to "Green branches reflect across still water.",
-        "moulovibazar.jpeg" to "A broad green landscape meets the river.",
-        "moulovibazar_2.jpeg" to "Lily pads cover a calm stretch of water.",
-        "sharjah.jpeg" to "A quiet waterfront opens into the evening sky."
+        "bangkok.jpeg" to "City lights shimmer below on a night flight.\nGolden highways weave across the Bangkok skyline.",
+        "bogura.jpg" to "A lively crowd gathers beneath colourful flags.\nWarm daylight fills an open square in Bogura.",
+        "chattogram.jpg" to "Still water rests beneath a lush green canopy.\nA quiet lakeside pause in coastal Chattogram.",
+        "chattogram_2.jpeg" to "A shaded path winds through dense greenery.\nFiltered sunlight falls across tall hillside trees.",
+        "dhaka.jpg" to "A flower silhouette meets the evening sky.\nDusk settles softly over busy Dhaka streets.",
+        "dhaka_2.jpg" to "The bright moon hangs over the city at night.\nRooftops glow quietly beneath clear evening air.",
+        "hanoi.jpeg" to "A Hanoi food experience at a shared table.\nFresh local dishes bring everyone together.",
+        "hanoi_2.jpeg" to "A glowing lantern warms the Hanoi evening.\nSoft amber light illuminates a quiet street corner.",
+        "hanoi_3.jpeg" to "A bright garden opens to the clear blue sky.\nLush blooms frame a peaceful afternoon walk.",
+        "moscow.jpg" to "A wide quiet field stretches under cloudy skies.\nCool northern air drifts across the open horizon.",
+        "pabna.jpg" to "Bright flowers and palms line the quiet road.\nWarm afternoon light touches every green leaf.",
+        "sirajganj.jpg" to "An old gate stands framed in black and white.\nTimeless stonework echoes years of local history.",
+        "sochi.jpg" to "Tall palm trees rise above the sunny waterfront.\nBreezes roll in gently from the Black Sea coast.",
+        "sylhet.jpg" to "The moon glows over a calm hillside skyline.\nNight settles gently across the Sylhet valley.",
+        "sylhet_2.jpeg" to "Green branches reflect across mirror-still water.\nQuiet nature surrounds a tranquil Sylhet stream.",
+        "moulovibazar.jpeg" to "A broad green landscape meets the winding river.\nOpen fields stretch toward distant misty hills.",
+        "moulovibazar_2.jpeg" to "Floating lily pads cover a calm stretch of water.\nSoft reflections ripple in the quiet afternoon light.",
+        "sharjah.jpeg" to "A calm waterfront opens into the evening sky.\nWarm lights shimmer along the Sharjah shoreline."
     )
 
     val regions = listOf(
@@ -81,10 +81,11 @@ object MemorySamples {
     fun captionFor(card: Saved): String {
         val filename = card.image.takeIf { it.startsWith("asset:") }?.substringAfterLast('/')
         photoCaptions[filename?.lowercase()]?.let { return it }
-        val body = card.body.trim()
+        val lines = card.body.trim()
             .replace(Regex("^${Regex.escape(card.name)}\\s*[·:–-]\\s*", RegexOption.IGNORE_CASE), "")
-            .lineSequence().firstOrNull().orEmpty()
-        return body.takeIf { it.isNotBlank() }?.take(100) ?: "A moment from your saved memories."
+            .lineSequence().map { it.trim() }.filter { it.isNotBlank() }.take(2).toList()
+        return if (lines.isNotEmpty()) lines.joinToString("\n").take(180)
+        else "A moment from your saved memories.\nCaptured and kept on-device in IRIS."
     }
 
     private val searchFillers = setOf(

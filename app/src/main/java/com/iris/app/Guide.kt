@@ -214,6 +214,11 @@ class Guide(private val activity: Activity,
         }
 
         if (awaitingPlaceKind) {
+            if (Regex("^\\s*(?:open|show|go to|back to)?\\s*home(?:\\s*screen)?\\s*$").matches(q)) {
+                cancelPlacePrompt()
+                say("Back at home. Point at an object and tap it to make a card.")
+                return true
+            }
             if (has("cancel|never mind|nevermind|go back|stop")) {
                 cancelPlacePrompt()
                 say("Okay. We can explore places whenever you're ready.")
@@ -239,23 +244,26 @@ class Guide(private val activity: Activity,
             } else say("What would you like to explore? Try restaurants, shops, hospitals, schools, or parks.")
             return true
         }
+        val wordCount = q.trim().split(Regex("\\s+")).filter { it.isNotBlank() }.size
+        val pureGreeting = Regex("^(?:hi|hello|hey|good morning|good afternoon|good evening)(?:\\s+(?:iri|there))?$")
+            .matches(q.trim().trimEnd('.', '!', '?'))
+        val hasConversationalIntent = has("coffee|tea|cup|hungry|food|eat|drink|make|brew|cafe|restaurant|pharmacy|medicine|park|shop")
         val reply = when {
-            has("who are you|your name|what are you|introduce yourself") ->
+            !hasConversationalIntent && has("who are you|your name|what are you|introduce yourself") ->
                 "I'm Iri, the voice of IRIS. I'm named after the iris, the flower and the part of your eye. " +
                 "I help you look closely at the world: what things are, where you are and where to go next."
-            has("who made you|who created you|who built you") ->
+            !hasConversationalIntent && has("who made you|who created you|who built you") ->
                 "I was built as part of Project IRIS, an Android app that sees through your camera."
-            has("what can you do|what can iri do|what are your features|what is your features|what are its features|what is its features|" +
+            !hasConversationalIntent && has("what can you do|what can iri do|what are your features|what is your features|what are its features|what is its features|" +
                 "what features do you have|what features does iri have|what are your capabilities|what is your capability|" +
                 "what can i ask you|tell me your features|tell me about your features|help me out|your features|its features|your capabilities") ->
                 "I can identify what you see, explore how objects work, save and find your cards, tell the time, " +
                 "read printed text and common equations, find places near you and suggest somewhere to visit today."
-            has("how are you") -> "Curious, as always. What shall we discover?"
-            has("are you human|are you real") -> "No, I'm a program on your phone, but I do enjoy your questions."
-            has("thank you|thanks") -> "You're welcome."
-            has("hello|hi|good morning|good evening|good afternoon") && q.length < 24 ->
-                Assistant.timeAwareHello()
-            has("joke") -> "Why did the photon travel without luggage? Because it was travelling light."
+            wordCount <= 4 && has("how are you") -> "Curious, as always. What shall we discover?"
+            !hasConversationalIntent && has("are you human|are you real") -> "No, I'm a program on your phone, but I do enjoy your questions."
+            wordCount <= 4 && has("thank you|thanks") -> "You're welcome."
+            pureGreeting -> Assistant.timeAwareHello()
+            wordCount <= 5 && has("joke") -> "Why did the photon travel without luggage? Because it was travelling light."
             has("what time|the time") -> "It is " + now("h:mm a") + "."
             has("what day|date|today's day") && !has("travel|visit|go") -> "Today is " + now("EEEE, d MMMM yyyy") + "."
             else -> null
@@ -274,7 +282,10 @@ class Guide(private val activity: Activity,
 
         val explicitRadius = DistanceParser.parse(q, allowBare = false)?.coerceIn(100, maxWiderMeters)
         val kind = kinds.firstOrNull { has(it.words) }
-        if (kind != null && (has("near|nearest|nearby|closest|around|find|where") || explicitRadius != null)) {
+        val wantsPlaceNavigation = has("near|nearest|nearby|closest|around|find|where") ||
+            (has("go to|take me to") && !has("how to|make|brew|recipe")) ||
+            explicitRadius != null
+        if (kind != null && wantsPlaceNavigation) {
             withLocation { search(kind.label, kind.filters, explicitRadius ?: 1000, false, kind.photonTags) }
             return true
         }
@@ -285,7 +296,8 @@ class Guide(private val activity: Activity,
                 .replace(Regex("\\s+"), " ").trim()
             if (category.isNotBlank()) { searchNearby(category, explicitRadius ?: 1000); return true }
         }
-        if (has("travel|visit|trip|where can i go|where should i go|places to go|sightseeing")) {
+        if (has("where can i go|where should i go|places to go|places to visit|sightseeing") ||
+            (has("travel|visit|trip") && has("near|nearby|around|today|recommend|suggest|here|where"))) {
             withLocation {
                 search("places to visit", listOf(
                     "[tourism~\"^(attraction|museum|viewpoint|zoo|theme_park|gallery)$\"]",
@@ -325,10 +337,15 @@ class Guide(private val activity: Activity,
         }
     }
 
-    fun cancelPlacePrompt() {
+    /** Clears any pending Explore voice prompt state when switching to another tab. */
+    fun clearPendingPrompt() {
         awaitingPlaceKind = false
         widerSearch = null
         awaitingWiderDistance = false
+    }
+
+    fun cancelPlacePrompt() {
+        clearPendingPrompt()
         onExplorePromptDismissed()
     }
 

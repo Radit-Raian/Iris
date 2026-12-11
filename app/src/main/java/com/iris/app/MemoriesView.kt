@@ -323,7 +323,7 @@ class MemoriesView(
             val appear = ease((t - (index % 6) * 0.03f) / 0.30f)
             if (appear <= 0f) continue
             val cardW = (proj.width * appear).coerceIn(44f * dp, w * 0.36f)
-            val cardH = cardW * 136f / 110f
+            val cardH = cardW * 150f / 110f
             val x = proj.x
             val y = proj.y + (1f - appear) * 14f * dp
             if (y - cardH * 0.5f > barTop + 12f * dp) continue
@@ -354,7 +354,8 @@ class MemoriesView(
         fill.color = Color.argb((78 * alpha).toInt(), 10, 14, 22)
         canvas.drawRoundRect(r, rad, rad, fill)
 
-        picRect.set(r.left + inset, r.top + inset, r.right - inset, r.bottom - inset * 2.5f)
+        val footerH = max(inset * 4.4f, r.height() * 0.27f)
+        picRect.set(r.left + inset, r.top + inset, r.right - inset, r.bottom - footerH)
         canvas.save()
         clipPath.reset()
         clipPath.addRoundRect(picRect, rad * 0.65f, rad * 0.65f, Path.Direction.CW)
@@ -390,12 +391,50 @@ class MemoriesView(
         line.strokeWidth = max(1.1f, r.width() * 0.018f)
         canvas.drawRoundRect(r, rad, rad, line)
 
-        // Compact bottom label
-        txt.typeface = medium
+        // Two descriptive caption lines in the card footer; filenames stay hidden.
+        val maxTextW = (r.width() - inset * 2.2f).coerceAtLeast(16f)
         txt.textAlign = Paint.Align.CENTER
-        txt.textSize = (r.width() * 0.105f).coerceIn(7f * dp, 13f * dp)
-        txt.color = Color.argb((235 * alpha).toInt(), 255, 255, 255)
-        canvas.drawText(card.name, r.centerX(), r.bottom - inset * 0.72f, txt)
+        txt.typeface = medium
+        txt.textSize = (r.width() * 0.068f).coerceIn(5.0f * dp, 8.8f * dp)
+        txt.color = Color.argb((210 * alpha).toInt(), 220, 232, 248)
+        val twoLines = twoCaptionLines(MemorySamples.captionFor(card), maxTextW)
+        val lineStep = txt.textSize * 1.22f
+        val line1Y = picRect.bottom + footerH * 0.43f
+        twoLines.forEachIndexed { idx, lineText ->
+            canvas.drawText(lineText, r.centerX(), line1Y + idx * lineStep, txt)
+        }
+    }
+
+    private fun ellipsize(value: String, maxW: Float): String {
+        if (txt.measureText(value) <= maxW) return value
+        var end = value.length
+        while (end > 1 && txt.measureText(value.substring(0, end) + "…") > maxW) end--
+        return value.substring(0, end).trimEnd() + "…"
+    }
+
+    private fun twoCaptionLines(caption: String, maxW: Float): List<String> {
+        val rawLines = caption.lineSequence().map { it.trim() }.filter { it.isNotBlank() }.toList()
+        if (rawLines.size >= 2) {
+            return listOf(ellipsize(rawLines[0], maxW), ellipsize(rawLines[1], maxW))
+        }
+        val words = caption.replace('\n', ' ').trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+        if (words.isEmpty()) return listOf("A saved moment", "Kept in memories")
+        val first = StringBuilder()
+        var i = 0
+        while (i < words.size) {
+            val cand = if (first.isEmpty()) words[i] else "$first ${words[i]}"
+            if (txt.measureText(cand) <= maxW) {
+                first.clear(); first.append(cand); i++
+            } else break
+        }
+        if (first.isEmpty()) {
+            return listOf(ellipsize(words.joinToString(" "), maxW), "A moment to remember")
+        }
+        val rest = words.drop(i).joinToString(" ")
+        return listOf(
+            ellipsize(first.toString(), maxW),
+            ellipsize(rest.ifBlank { "A moment to remember" }, maxW)
+        )
     }
 
     private fun drawCarousel(canvas: Canvas, w: Float, h: Float, t: Float) {

@@ -10,7 +10,13 @@ import java.net.URI
 import java.net.URL
 
 data class AiMessage(val role: String, val content: String)
-data class AiReply(val text: String, val provider: String, val model: String)
+data class AiContribution(val provider: String, val model: String, val text: String)
+data class AiReply(
+    val text: String,
+    val provider: String,
+    val model: String,
+    val contributions: List<AiContribution> = emptyList()
+)
 
 /** App-facing, provider-neutral client. Provider keys and provider URLs never enter the APK. */
 class AiClient(private val context: Context) {
@@ -74,7 +80,16 @@ class AiClient(private val context: Context) {
             if (connection.responseCode !in 200..299) return null
             val result = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
             val text = result.optString("text").trim()
-            if (text.isEmpty()) null else AiReply(text, result.optString("provider"), result.optString("model"))
+            val contributionsArray = result.optJSONArray("contributions")
+            val contributions = if (contributionsArray != null) {
+                (0 until contributionsArray.length()).mapNotNull { idx ->
+                    val item = contributionsArray.optJSONObject(idx) ?: return@mapNotNull null
+                    val p = item.optString("provider").trim()
+                    val t = item.optString("text").trim()
+                    if (p.isNotEmpty() && t.isNotEmpty()) AiContribution(p, item.optString("model"), t) else null
+                }
+            } else emptyList()
+            if (text.isEmpty()) null else AiReply(text, result.optString("provider"), result.optString("model"), contributions)
         } catch (_: Exception) {
             null
         } finally {

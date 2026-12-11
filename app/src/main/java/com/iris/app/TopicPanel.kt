@@ -83,6 +83,13 @@ class TopicPanel(context: Context) {
         beginClose(android.os.SystemClock.uptimeMillis())
     }
 
+    /** Immediately closes the launch topic panel when navigating to another destination. */
+    fun dismissImmediate() {
+        if (!active) return
+        active = false
+        closeAt = -1L
+    }
+
     private val bornMs = android.os.SystemClock.uptimeMillis()
     private val medium = Typeface.createFromAsset(context.assets, "fonts/jost_medium.ttf")
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = medium }
