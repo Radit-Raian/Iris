@@ -964,14 +964,14 @@ class OverlayView(context: Context) : View(context) {
             val on = tab == navTab
             val cx = bar.left + slot * (i + 0.5f)
             val cy = bar.centerY()
-            if (on && tab != NavTab.HOME) {
+            if (on) {
                 fill.color = Theme.blush
                 canvas.drawRoundRect(
                     cx - halfPill, cy - 16 * dp, cx + halfPill, cy + 16 * dp,
                     16 * dp, 16 * dp, fill
                 )
             }
-            icon(canvas, i, cx, cy, if (on && tab != NavTab.HOME) Theme.ink else Theme.blush)
+            icon(canvas, i, cx, cy, if (on) Theme.ink else Theme.blush)
         }
     }
 
