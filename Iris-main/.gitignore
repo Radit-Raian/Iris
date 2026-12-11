@@ -1,0 +1,25 @@
+# Gradle
+.gradle/
+.kotlin/
+**/build/
+
+# Local configuration
+local.properties
+.env
+.env.*
+!backend/.env.example
+backend/node_modules/
+backend/.env
+backend/.env.*
+backups/
+
+# IDE
+.idea/
+*.iml
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Temporary backups
+*.backup_*

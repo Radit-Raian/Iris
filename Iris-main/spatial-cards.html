@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Spatial Cards</title>
+<meta name="claude:search" content="A 3D scene where about 28 fact cards float static in space around the viewer. Drag to look around and tap a card to open a mobile phone preview where all cards swipe one by one, starting from the chosen card. Resembles a spatial AR card wall.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{--bg:#0b0f14;--fg:#eef3f7;--mut:#9fb0bf;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+html,body{height:100%;margin:0;background:var(--bg);color:var(--fg);font-family:system-ui,-apple-system,"Segoe UI",sans-serif;overflow:hidden;touch-action:none}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
+#hint{position:fixed;left:0;right:0;top:calc(14px + env(safe-area-inset-top,0px));text-align:center;font-size:14px;color:var(--mut);pointer-events:none}
+#phoneWrap{position:fixed;inset:0;display:none;align-items:center;justify-content:flex-end;padding:0 5vw;pointer-events:none}
+#phoneWrap.on{display:flex}
+#phone{pointer-events:auto;width:290px;height:600px;max-height:88vh;border-radius:42px;background:#050709;border:8px solid #1b232c;box-shadow:0 20px 60px #000a;position:relative;overflow:hidden;display:flex;flex-direction:column}
+#notch{width:90px;height:20px;background:#1b232c;border-radius:0 0 14px 14px;margin:0 auto;flex:none}
+#deck{flex:1;position:relative;margin:10px 14px 0}
+.card{position:absolute;inset:0;border-radius:24px;padding:20px;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;box-shadow:0 8px 24px #0008;user-select:none;touch-action:none;cursor:grab;transition:transform .35s,opacity .35s}
+.card .e{font-size:84px;line-height:1.1}
+.card h2{margin:14px 0 8px;font-size:24px}
+.card p{margin:0;font-size:14px;line-height:1.45;opacity:.92}
+.card small{position:absolute;bottom:14px;font-size:11px;letter-spacing:.08em;text-transform:uppercase;opacity:.7}
+#bar{flex:none;display:flex;gap:8px;align-items:center;justify-content:center;padding:10px 0 14px;font-size:13px;color:var(--mut)}
+button{background:#1b232c;color:var(--fg);border:0;border-radius:20px;padding:8px 14px;font-size:13px;cursor:pointer}
+button.on{background:#2f7dd1}
+#close{position:fixed;top:calc(12px + env(safe-area-inset-top,0px));left:12px;display:none;z-index:5}
+@media(max-width:760px){#phoneWrap{justify-content:center;padding:0;align-items:flex-end}#phone{width:min(92vw,330px);height:72vh;border-radius:34px}}
+</style>
+</head>
+<body>
+<div id="hint">Drag to look around · tap a card to open it</div>
+<button id="close">← All cards</button>
+<div id="phoneWrap"><div id="phone"><div id="notch"></div><div id="deck"></div>
+<div id="bar"><button id="prev">‹</button><span id="count"></span><button id="next">›</button><button id="auto">Auto swipe</button></div></div></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const D=[["🌿","Monstera","Split leaves let light and rain reach lower leaves in the rainforest."],["📖","Paperback","Most paper is made from wood pulp and can be recycled five to seven times."],["🖊️","Ballpoint pen","A tiny steel ball rolls ink onto the page; it was patented in 1888."],["🖱️","Computer mouse","The first mouse in 1964 was a wooden block with two wheels."],["🍡","Mochi","Glutinous rice is pounded until it turns into a smooth, stretchy dough."],["🐈","Orange cat","Around 80% of orange cats are male because of how the gene is inherited."],["🍜","Ramen","Noodles get their chew from alkaline water called kansui."],["☕","Teapot","Cast iron teapots hold heat evenly and keep tea hot for longer."],["🧂","Salt mill","Fresh grinding releases aroma that pre-ground pepper loses over time."],["🦴","Skeleton","An adult human has 206 bones; babies are born with around 270."],["🏯","Pagoda","Flexible wooden joints help tall pagodas sway through earthquakes."],["🌏","Atlas","Earth is not a perfect sphere; it bulges slightly at the equator."],["🥐","Croissant","Butter is folded into dough to make dozens of thin flaky layers."],["🐕","Golden retriever","Bred in Scotland to retrieve waterfowl without damaging them."],["🪑","Velvet chair","Velvet is woven as two layers, then cut to create its soft pile."],["🍃","Fresh herbs","Cutting herbs often makes the plant grow bushier."],["📷","Camera","Digital sensors count photons falling on millions of tiny pixels."],["🎐","Wind chime","Pitch depends on tube length: longer tubes ring lower."],["🍵","Matcha","Shade-grown leaves boost chlorophyll and the savoury umami taste."],["🔭","Telescope","Bigger mirrors collect more light, revealing fainter and older stars."],["🪴","Succulent","Thick leaves store water so it survives long dry spells."],["🎹","Piano","Each key triggers a felt hammer striking one to three strings."],["🧭","Compass","Its needle aligns with Earth’s magnetic field, not true north."],["🍎","Apple","About 25% of an apple’s volume is trapped air, so it floats."],["🕯️","Candle","Capillary action pulls melted wax up the wick to feed the flame."],["🔑","Brass key","Brass is copper and zinc; it resists rust and wears slowly."],["⌚","Watch","Quartz crystals vibrate exactly 32,768 times each second."],["🎧","Headphones","Noise cancelling plays an inverted sound wave to cancel noise."]];
+const N=D.length,$=id=>document.getElementById(id);
+const grad=i=>{const h=(i*47+200)%360;return `linear-gradient(160deg,hsl(${h} 62% 52%),hsl(${(h+45)%360} 55% 22%))`};
+// ---------- 3D ----------
+const R=new THREE.WebGLRenderer({antialias:true});R.setPixelRatio(Math.min(devicePixelRatio,2));R.setSize(innerWidth,innerHeight);document.body.prepend(R.domElement);
+const S=new THREE.Scene();S.background=new THREE.Color(0x0b0f14);S.fog=new THREE.Fog(0x0b0f14,9,16);
+const C=new THREE.PerspectiveCamera(65,innerWidth/innerHeight,.1,50);C.rotation.order="YXZ";
+let yaw=0,pitch=0,tYaw=null,tPitch=null;
+function tex(i){const c=document.createElement("canvas");c.width=256;c.height=384;const x=c.getContext("2d"),h=(i*47+200)%360;
+ const g=x.createLinearGradient(0,0,256,384);g.addColorStop(0,`hsl(${h},62%,52%)`);g.addColorStop(1,`hsl(${(h+45)%360},55%,22%)`);
+ x.fillStyle=g;x.beginPath();x.roundRect(4,4,248,376,22);x.fill();x.strokeStyle="#fff8";x.lineWidth=3;x.stroke();
+ x.textAlign="center";x.font="84px serif";x.fillText(D[i][0],128,150);x.fillStyle="#fff";x.font="bold 26px sans-serif";x.fillText(D[i][1],128,215);
+ x.font="15px sans-serif";x.fillStyle="#ffffffdd";let line="",y=250;for(const w of D[i][2].split(" ")){if(x.measureText(line+w).width>200){x.fillText(line,128,y);y+=21;line=""}line+=w+" "}x.fillText(line,128,y);
+ const t=new THREE.CanvasTexture(c);return t}
+const cards=[];
+for(let i=0;i<N;i++){ // fibonacci sphere, skip poles
+ const k=(i+.5)/N,phi=Math.acos(1-1.5*k+.25),th=i*2.399963,r=6+((i*7)%5)*.35;
+ const p=new THREE.Vector3(r*Math.sin(phi)*Math.sin(th),r*Math.cos(phi)*.8,-r*Math.sin(phi)*Math.cos(th));
+ const m=new THREE.Mesh(new THREE.PlaneGeometry(1.6,2.4),new THREE.MeshBasicMaterial({map:tex(i),transparent:true,side:THREE.DoubleSide,fog:false}));
+ m.position.copy(p);m.lookAt(0,0,0);m.userData={i,base:1,s:1};S.add(m);cards.push(m)}
+let sel=-1,cur=0;
+// look controls + tap
+const ray=new THREE.Raycaster(),mouse=new THREE.Vector2();let down=null,moved=0;
+R.domElement.addEventListener("pointerdown",e=>{down={x:e.clientX,y:e.clientY};moved=0;tYaw=null});
+addEventListener("pointermove",e=>{if(down){const dx=e.clientX-down.x,dy=e.clientY-down.y;moved+=Math.abs(dx)+Math.abs(dy);yaw-=dx*.005;pitch=Math.max(-1.1,Math.min(1.1,pitch-dy*.005));down={x:e.clientX,y:e.clientY}}
+ mouse.set(e.clientX/innerWidth*2-1,-(e.clientY/innerHeight)*2+1);hover()});
+addEventListener("pointerup",e=>{if(down&&moved<8&&sel<0){mouse.set(e.clientX/innerWidth*2-1,-(e.clientY/innerHeight)*2+1);ray.setFromCamera(mouse,C);const h=ray.intersectObjects(cards)[0];if(h)open(h.object.userData.i)}down=null});
+function hover(){if(sel>=0)return;ray.setFromCamera(mouse,C);const h=ray.intersectObjects(cards)[0];cards.forEach(c=>c.userData.base=1);if(h)h.object.userData.base=1.18;R.domElement.style.cursor=h?"pointer":"default"}
+function focus(i){const d=cards[i].position.clone().normalize();tYaw=Math.atan2(-d.x,-d.z);tPitch=Math.asin(d.y)*.9;
+ cards.forEach((c,j)=>c.userData.base=j===i?1.45:.8)}
+const wrap=a=>Math.atan2(Math.sin(a),Math.cos(a));
+(function loop(){requestAnimationFrame(loop);
+ if(tYaw!==null&&!down){yaw+=wrap(tYaw-yaw)*.07;pitch+=(tPitch-pitch)*.07}
+ C.rotation.set(pitch,yaw,0);
+ cards.forEach(c=>{c.userData.s+=(c.userData.base-c.userData.s)*.15;c.scale.setScalar(c.userData.s)});
+ R.render(S,C)})();
+addEventListener("resize",()=>{R.setSize(innerWidth,innerHeight);C.aspect=innerWidth/innerHeight;C.updateProjectionMatrix()});
+// ---------- phone swipe ----------
+let order=[],pos=0,timer=null;const deck=$("deck");
+function html(i,n){return `<div class="card" data-n="${n}" style="background:${grad(i)}"><div class="e">${D[i][0]}</div><h2>${D[i][1]}</h2><p>${D[i][2]}</p><small>Card ${i+1} of ${N}</small></div>`}
+function render(){deck.innerHTML="";for(let n=2;n>=0;n--){const i=order[(pos+n)%N];deck.insertAdjacentHTML("beforeend",html(i,n));const el=deck.lastElementChild;
+  el.style.transform=`translateY(${n*12}px) scale(${1-n*.05})`;el.style.opacity=n?1-n*.25:1;if(!n)bind(el)}
+ $("count").textContent=(pos+1)+" / "+N;focus(order[pos])}
+function bind(el){let sx=null,dx=0;
+ el.onpointerdown=e=>{e.stopPropagation();sx=e.clientX;el.setPointerCapture(e.pointerId);el.style.transition="none";stopAuto()};
+ el.onpointermove=e=>{if(sx===null)return;dx=e.clientX-sx;el.style.transform=`translateX(${dx}px) rotate(${dx/18}deg)`};
+ el.onpointerup=()=>{if(sx===null)return;sx=null;el.style.transition="";if(Math.abs(dx)>70)fly(el,dx>0?1:-1);else el.style.transform="";dx=0}}
+function fly(el,dir){el.style.transition="transform .35s,opacity .35s";el.style.transform=`translateX(${dir*400}px) rotate(${dir*20}deg)`;el.style.opacity=0;
+ setTimeout(()=>{pos=(pos+1)%N;render()},300)}
+function swipe(dir=1){const el=deck.lastElementChild;if(el)fly(el,dir)}
+function back(){pos=(pos-1+N)%N;render()}
+function stopAuto(){clearInterval(timer);timer=null;$("auto").classList.remove("on")}
+$("next").onclick=()=>{stopAuto();swipe(-1)};$("prev").onclick=()=>{stopAuto();back()};
+$("auto").onclick=()=>{if(timer)return stopAuto();$("auto").classList.add("on");timer=setInterval(()=>swipe(-1),1800)};
+function open(i){sel=i;order=[...Array(N).keys()].map(n=>(i+n)%N);pos=0;$("phoneWrap").classList.add("on");$("close").style.display="block";$("hint").style.display="none";render()}
+$("close").onclick=()=>{stopAuto();sel=-1;tYaw=null;cards.forEach(c=>c.userData.base=1);$("phoneWrap").classList.remove("on");$("close").style.display="none";$("hint").style.display="block"};
+</script>
+</body>
+</html>
