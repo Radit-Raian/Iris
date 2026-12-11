@@ -2,6 +2,7 @@ package com.iris.app
 
 import android.graphics.*
 import android.os.Build
+import android.os.SystemClock
 import kotlin.math.*
 
 /** One nearby thing found by Discover, already projected to the screen. */
@@ -11,29 +12,60 @@ data class MarkerView(
 )
 
 /**
- * Discover effects based on the reference capture: 3D perspective cyan ripples modulated by
- * 2D Perlin noise travel outward over the ground plane, while small ring markers stay attached
- * to detected objects and are labelled "Look to Open / 1.4 m".
+ * Spatial wave effects matching the reference captures:
+ * 1) 3D perspective cyan ripples with 2D Ken Perlin fBm + harmonic angular deformation and
+ *    above-horizon volumetric surface wisps.
+ * 2) Object-detection-triggered Perlin + harmonic ripple shells that shimmer around newly
+ *    spotted objects in both Vision and Discover modes.
  */
 class DiscoverFx(private val dp: Float, private val medium: Typeface) {
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND }
+    private val glowStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        xfermode = PorterDuffXfermode(PorterDuff.Mode.SCREEN)
+    }
+    private val glowFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        xfermode = PorterDuffXfermode(PorterDuff.Mode.SCREEN)
+    }
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val label = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = medium; textAlign = Paint.Align.CENTER }
+    private val wavePath = Path()
+
+    private class ObjectWave(
+        val cx: Float,
+        val cy: Float,
+        val baseRadius: Float,
+        val colour: Int,
+        val startMs: Long,
+        val seed: Float
+    )
 
     private var pingStart = 0L
     private var markers = listOf<MarkerView>()
     private val hits = mutableListOf<Pair<Int, RectF>>()
     private val revealedAt = HashMap<Int, Long>()
+    private val objectWaves = mutableListOf<ObjectWave>()
 
-    val active: Boolean get() = pingStart > 0L || markers.isNotEmpty()
+    val active: Boolean get() = pingStart > 0L || markers.isNotEmpty() || objectWaves.isNotEmpty()
+    val hasObjectWaves: Boolean get() = objectWaves.isNotEmpty()
 
     fun start(now: Long) { pingStart = now; revealedAt.clear() }
-    fun stop() { pingStart = 0L; markers = emptyList(); revealedAt.clear() }
+    fun stop() { pingStart = 0L; markers = emptyList(); revealedAt.clear(); objectWaves.clear() }
     fun setMarkers(list: List<MarkerView>) {
         markers = list
         if (list.isEmpty()) revealedAt.clear()
     }
     fun hit(x: Float, y: Float): Int? = hits.lastOrNull { it.second.contains(x, y) }?.first
+
+    /** Emits a localized Perlin + harmonic wave shell centered on a newly detected object. */
+    fun emitObjectWave(cx: Float, cy: Float, boxExtent: Float, colour: Int, now: Long = SystemClock.uptimeMillis()) {
+        if (objectWaves.size >= 4) objectWaves.removeAt(0)
+        val r = (boxExtent * 0.42f).coerceIn(24f * dp, 130f * dp)
+        val seed = ((cx * 0.013f + cy * 0.021f) % 10f)
+        objectWaves.add(ObjectWave(cx, cy, r, colour, now, seed))
+    }
 
     fun draw(canvas: Canvas, w: Int, h: Int, now: Long) {
         hits.clear()
@@ -47,25 +79,121 @@ class DiscoverFx(private val dp: Float, private val medium: Typeface) {
                 val touchR = waveRadiusForMarker(m, w, h)
                 if (frontR >= touchR + 0.85f) {
                     revealedAt[m.id] = now
+                    emitObjectWave(m.x, m.y, 64f * dp, m.colour, now)
                     now
                 } else return@forEach
             }
             drawMarker(canvas, m, popStart, now, w, h)
         }
+        drawObjectWaves(canvas, w, h, now)
     }
 
-    // ---- 3D ground-plane Perlin ripple ping; detected objects themselves never move ----
+    /** Renders localized Perlin + harmonic wave bursts around detected objects in Vision mode. */
+    fun drawObjectWaves(canvas: Canvas, w: Int, h: Int, now: Long) {
+        if (objectWaves.isEmpty() || w <= 0 || h <= 0) return
+        val it = objectWaves.iterator()
+        while (it.hasNext()) {
+            val ow = it.next()
+            val ageSec = (now - ow.startMs) / 1000f
+            if (ageSec < 0f || ageSec > OBJECT_WAVE_SEC) {
+                it.remove()
+                continue
+            }
+            val p = (ageSec / OBJECT_WAVE_SEC).coerceIn(0f, 1f)
+            val env = sin(p * PI.toFloat()).coerceIn(0f, 1f)
 
-    private companion object {
+            // Volumetric cyan-aqua caustic shell shimmering briefly over the detected object
+            val shellR = ow.baseRadius * (0.72f + p * 0.95f)
+            buildDeformedLoop(wavePath, ow.cx, ow.cy, shellR, ageSec, ow.seed, harmonicAmp = 0.20f, noiseAmp = 0.14f)
+            val shellAlpha = (env * 78f).toInt().coerceIn(0, 255)
+            glowFill.shader = RadialGradient(
+                ow.cx, ow.cy, shellR * 1.2f,
+                intArrayOf(
+                    Color.argb((shellAlpha * 0.35f).toInt(), 180, 245, 255),
+                    Color.argb(shellAlpha, 45, 215, 255),
+                    Color.TRANSPARENT
+                ),
+                floatArrayOf(0f, 0.65f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawPath(wavePath, glowFill)
+            glowFill.shader = null
+
+            // Three concentric harmonic + Perlin deformed wave crests expanding outward
+            for (ringIdx in 0..2) {
+                val delay = ringIdx * 0.14f
+                val rp = ((p - delay) / (1f - delay)).coerceIn(0f, 1f)
+                if (rp <= 0.01f || rp >= 0.99f) continue
+                val rEnv = sin(rp * PI.toFloat()).pow(0.85f)
+                val ringR = ow.baseRadius * (0.45f + rp * (1.75f - ringIdx * 0.22f))
+                buildDeformedLoop(
+                    wavePath, ow.cx, ow.cy, ringR,
+                    ageSec + ringIdx * 0.23f, ow.seed + ringIdx * 1.7f,
+                    harmonicAmp = 0.14f + ringIdx * 0.025f,
+                    noiseAmp = 0.11f
+                )
+                val a = (rEnv * (175f - ringIdx * 42f)).toInt().coerceIn(0, 255)
+                val cr = if (ringIdx == 0) 145 else 45
+                val cg = if (ringIdx == 0) 242 else 212
+                glowStroke.color = Color.argb(a, cr, cg, 255)
+                glowStroke.strokeWidth = (3.4f - ringIdx * 0.8f) * dp
+                canvas.drawPath(wavePath, glowStroke)
+            }
+        }
+    }
+
+    private fun buildDeformedLoop(
+        path: Path,
+        cx: Float,
+        cy: Float,
+        baseR: Float,
+        t: Float,
+        seed: Float,
+        harmonicAmp: Float,
+        noiseAmp: Float
+    ) {
+        path.reset()
+        val steps = 56
+        for (i in 0..steps) {
+            val theta = (i.toFloat() / steps) * 2f * PI.toFloat()
+            val nx = cos(theta) * 1.35f + seed
+            val ny = sin(theta) * 1.35f - t * 0.9f
+            val n = sampleFbm(nx, ny)
+            val r = harmonicPerlinRadius(baseR, theta, t, n, harmonicAmp, noiseAmp)
+            val px = cx + cos(theta) * r
+            val py = cy + sin(theta) * r
+            if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
+        }
+        path.close()
+    }
+
+    // ---- 3D ground-plane + upward caustic Perlin & harmonic ripple ping ----
+
+    companion object {
         const val HORIZON_Y = 0.405f
         const val PING_DURATION_SEC = 6.5f
+        const val OBJECT_WAVE_SEC = 1.15f
         const val LUT_SIZE = 128
         const val LUT_MASK = LUT_SIZE - 1
         const val FB_W = 256
         const val FB_H = 144
 
-        // AGSL fragment shader for API 33+: analytical 2D Ken Perlin gradient noise & fBm
-        // evaluated per pixel in perspective ground-plane coordinates.
+        /** Pure-JVM helper combining harmonic angular lobes with Perlin/fBm displacement. */
+        fun harmonicPerlinRadius(
+            baseRadius: Float,
+            theta: Float,
+            t: Float,
+            perlinSample: Float,
+            harmonicAmp: Float = 0.14f,
+            noiseAmp: Float = 0.11f
+        ): Float {
+            val harmonic = 0.62f * sin(3f * theta + t * 2.3f) +
+                0.38f * cos(5f * theta - t * 3.1f)
+            return baseRadius * (1f + harmonic * harmonicAmp + perlinSample * noiseAmp).coerceAtLeast(0.35f)
+        }
+
+        // AGSL fragment shader for API 33+: 2D Ken Perlin fBm + harmonic angular deformation +
+        // subtle above-horizon volumetric caustic wisps for upright structures.
         const val PING_AGSL = """
             uniform float2 uRes;
             uniform float uTime;
@@ -97,55 +225,70 @@ class DiscoverFx(private val dp: Float, private val medium: Typeface) {
                 float nx = (fragCoord.x / max(uRes.x, 1.0) - 0.5) * aspect;
                 float ny = fragCoord.y / max(uRes.y, 1.0);
                 float vy = ny - 0.405;
-                float maskGround = smoothstep(0.035, 0.145, vy);
-                if (maskGround <= 0.001) return half4(0.0);
+                float t = uTime;
+
+                float fadeIn = clamp(t / 0.28, 0.0, 1.0);
+                float fadeOut = 1.0 - smoothstep(4.4, 6.5, t);
+                float globalAlpha = fadeIn * fadeOut;
+
+                // Subtle volumetric caustic wisps rising over upper vertical surfaces when vy < 0
+                float upperMask = smoothstep(0.06, -0.18, vy) * (1.0 - smoothstep(-0.22, -0.39, vy));
+                float sideWeight = smoothstep(0.16 * aspect, 0.48 * aspect, abs(nx));
+                float skyCurl = fbm(float2(nx * 3.1 + t * 0.18, ny * 3.6 - t * 0.42));
+                float skyHarm = sin(nx * 6.0 + ny * 4.5 - t * 2.1 + skyCurl * 2.2);
+                float skyWisp = pow(max(0.5 + 0.5 * skyHarm, 0.001), 3.0) * smoothstep(-0.15, 0.55, skyCurl);
+                float upperWaveEnv = smoothstep(0.35, 1.3, t) * (1.0 - smoothstep(2.6, 5.4, t));
+                float upperAlpha = upperMask * sideWeight * skyWisp * upperWaveEnv * globalAlpha * 0.34;
+
+                float maskGround = smoothstep(0.015, 0.135, vy);
+                if (maskGround <= 0.001 && upperAlpha <= 0.001) return half4(0.0);
 
                 float z = 0.90 / max(vy, 0.02);
                 float gx = nx * z * 1.56;
                 float gz = z + 0.18;
                 float r = sqrt(gx * gx + gz * gz);
+                float theta = atan(gx, gz);
 
-                float t = uTime;
                 float frontR = 1.6 + t * 5.0;
                 float innerR = max(0.0, (t - 1.9) * 1.1);
 
+                // Perlin/fBm domain warp + harmonic angular undulation
                 float warpFbm = fbm(float2(gx * 0.65 + t * 0.07, gz * 0.52 - t * 0.22));
                 float warpFine = perlin(float2(gx * 1.50 - t * 0.14 + warpFbm * 0.4, gz * 1.20 - t * 0.32));
-                float rWarped = r + warpFbm * (0.24 + 0.03 * r) + warpFine * 0.075;
+                float harmonic = 0.21 * sin(4.0 * theta + t * 1.35 + warpFbm * 1.9)
+                               + 0.12 * cos(7.0 * theta - t * 2.05);
+                float rWarped = r + warpFbm * (0.25 + 0.03 * r) + warpFine * 0.08 + harmonic * (0.38 + 0.04 * r);
 
                 float phase = fract(rWarped * 0.85 - t * 1.75);
-                float body = smoothstep(0.16, 0.88, phase);
+                float body = smoothstep(0.14, 0.88, phase);
                 float drop = 1.0 - smoothstep(0.88, 0.985, phase);
                 float band = body * drop;
-                float crest = pow(max(smoothstep(0.60, 0.885, phase), 0.0001), 2.0) * drop;
+                float crest = pow(max(smoothstep(0.58, 0.89, phase), 0.0001), 2.0) * drop;
 
                 float cloud = fbm(float2(gx * 0.85 + 7.3, gz * 0.78 - t * 0.36));
-                float mist = 0.46 + 0.54 * smoothstep(-0.35, 0.55, cloud);
-                float ridgeN = perlin(float2(gx * 1.45 + warpFbm * 0.75 + t * 0.16, gz * 1.35 - t * 0.44));
-                float caustic = pow(max(1.0 - abs(ridgeN), 0.0001), 3.0);
-                float nearBoost = exp(-max(0.0, r - 1.6) * 0.36);
+                float mist = 0.44 + 0.56 * smoothstep(-0.35, 0.55, cloud);
+                float ridgeN = perlin(float2(gx * 1.45 + warpFbm * 0.85 + t * 0.16, gz * 1.35 - t * 0.44));
+                float caustic = pow(max(1.0 - abs(ridgeN), 0.0001), 2.8);
+                float nearBoost = exp(-max(0.0, r - 1.6) * 0.34);
 
                 float frontEnv = 1.0 - smoothstep(frontR - 2.0, frontR + 0.5, rWarped);
                 float innerEnv = t > 1.9 ? smoothstep(innerR - 1.1, innerR + 1.5, r) : 1.0;
-                float distFade = exp(-max(0.0, r - 2.2) * 0.105);
-                float sideFade = 1.0 - smoothstep(0.42 * aspect, 0.68 * aspect, abs(nx)) * 0.28;
+                float distFade = exp(-max(0.0, r - 2.2) * 0.10);
+                float sideFade = 1.0 - smoothstep(0.42 * aspect, 0.68 * aspect, abs(nx)) * 0.24;
 
-                float fadeIn = clamp(t / 0.30, 0.0, 1.0);
-                float fadeOut = 1.0 - smoothstep(4.5, 6.5, t);
-                float globalAlpha = fadeIn * fadeOut;
+                float wisp = caustic * band * mist * (0.36 * nearBoost + 0.08);
+                float bandAlpha = band * 0.34 * mist + crest * (0.38 + 0.18 * nearBoost) + wisp;
+                float sheetGlow = 0.055 * (0.55 + 0.45 * mist);
+                float groundAlpha = (bandAlpha + sheetGlow) * maskGround * frontEnv * innerEnv * distFade * sideFade * globalAlpha;
+                float totalA = clamp(groundAlpha + upperAlpha, 0.0, 0.90);
 
-                float wisp = caustic * band * mist * (0.32 * nearBoost + 0.06);
-                float bandAlpha = band * 0.33 * mist + crest * (0.34 + 0.16 * nearBoost) + wisp;
-                float sheetGlow = 0.05 * (0.55 + 0.45 * mist);
-                float totalA = clamp((bandAlpha + sheetGlow) * maskGround * frontEnv * innerEnv * distFade * sideFade * globalAlpha, 0.0, 0.86);
-
-                float hi = clamp(crest * (0.45 + 0.32 * nearBoost) + wisp * 1.05, 0.0, 1.0);
-                float3 col = float3(35.0 + hi * 150.0, 192.0 + hi * 55.0, 255.0) / 255.0;
+                float hi = clamp(crest * (0.48 + 0.34 * nearBoost) + wisp * 1.1 + upperAlpha * 1.2, 0.0, 1.0);
+                float3 col = float3(42.0 + hi * 168.0, 200.0 + hi * 52.0, 255.0) / 255.0;
                 return half4(col * totalA, totalA);
             }
         """
 
-        /** Seamless tileable 2D Perlin table for the API < 33 fallback path. */
+        /** Seamless tileable 2D Perlin table for the API < 33 fallback path and object waves. */
         private val perlinLut: FloatArray by lazy {
             val perm = IntArray(512).also { p ->
                 val base = IntArray(256) { it }
@@ -193,7 +336,9 @@ class DiscoverFx(private val dp: Float, private val medium: Typeface) {
         }
     }
 
-    private val pingPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val pingPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+        xfermode = PorterDuffXfermode(PorterDuff.Mode.SCREEN)
+    }
     private val runtimeShader: Any? by lazy {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             try { RuntimeShader(PING_AGSL) } catch (_: Throwable) { null }
@@ -204,7 +349,6 @@ class DiscoverFx(private val dp: Float, private val medium: Typeface) {
     private val dstRect = RectF()
 
     private fun samplePerlin(x: Float, y: Float): Float {
-        // Map world units onto the 16-cell tileable Perlin LUT
         val sx = x * (LUT_SIZE / 16f)
         val sy = y * (LUT_SIZE / 16f)
         val x0f = floor(sx); val y0f = floor(sy)
@@ -237,19 +381,18 @@ class DiscoverFx(private val dp: Float, private val medium: Typeface) {
         if (w <= 0 || h <= 0) return
         if (t > PING_DURATION_SEC) { pingStart = 0L; return }
 
-        val topY = h * HORIZON_Y
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val shader = runtimeShader as? RuntimeShader
             if (shader != null) {
                 shader.setFloatUniform("uRes", w.toFloat(), h.toFloat())
                 shader.setFloatUniform("uTime", t)
                 pingPaint.shader = shader
-                canvas.drawRect(0f, topY, w.toFloat(), h.toFloat(), pingPaint)
+                canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), pingPaint)
                 pingPaint.shader = null
                 return
             }
         }
-        drawPingFallback(canvas, w, h, t, topY)
+        drawPingFallback(canvas, w, h, t, h * HORIZON_Y)
     }
 
     private fun drawPingFallback(canvas: Canvas, w: Int, h: Int, t: Float, topY: Float) {
@@ -262,8 +405,8 @@ class DiscoverFx(private val dp: Float, private val medium: Typeface) {
         val aspect = max(w / h.toFloat(), 1.05f)
         val frontR = 1.6f + t * 5.0f
         val innerR = max(0f, (t - 1.9f) * 1.1f)
-        val fadeIn = (t / 0.30f).coerceIn(0f, 1f)
-        val fadeOut = 1f - smoothstep(4.5f, 6.5f, t)
+        val fadeIn = (t / 0.28f).coerceIn(0f, 1f)
+        val fadeOut = 1f - smoothstep(4.4f, 6.5f, t)
         val globalAlpha = fadeIn * fadeOut
         val sideEdge0 = 0.42f * aspect
         val sideEdge1 = 0.68f * aspect
@@ -271,7 +414,7 @@ class DiscoverFx(private val dp: Float, private val medium: Typeface) {
         for (py in 0 until FB_H) {
             val ny = HORIZON_Y + (py + 0.5f) / FB_H * (1f - HORIZON_Y)
             val vy = ny - HORIZON_Y
-            val maskGround = smoothstep(0.035f, 0.145f, vy)
+            val maskGround = smoothstep(0.015f, 0.135f, vy)
             if (maskGround <= 0.001f) {
                 pixels.fill(0, py * FB_W, (py + 1) * FB_W)
                 continue
@@ -283,39 +426,42 @@ class DiscoverFx(private val dp: Float, private val medium: Typeface) {
                 val nx = ((px + 0.5f) / FB_W - 0.5f) * aspect
                 val gx = nx * z * 1.56f
                 val r = sqrt(gx * gx + gz * gz)
+                val theta = atan2(gx, gz)
 
                 val warpFbm = sampleFbm(gx * 0.65f + t * 0.07f, gz * 0.52f - t * 0.22f)
                 val warpFine = samplePerlin(gx * 1.50f - t * 0.14f + warpFbm * 0.4f, gz * 1.20f - t * 0.32f)
-                val rWarped = r + warpFbm * (0.24f + 0.03f * r) + warpFine * 0.075f
+                val harmonic = 0.21f * sin(4f * theta + t * 1.35f + warpFbm * 1.9f) +
+                    0.12f * cos(7f * theta - t * 2.05f)
+                val rWarped = r + warpFbm * (0.25f + 0.03f * r) + warpFine * 0.08f + harmonic * (0.38f + 0.04f * r)
 
                 val rawPhase = rWarped * 0.85f - t * 1.75f
                 val phase = rawPhase - floor(rawPhase)
-                val body = smoothstep(0.16f, 0.88f, phase)
+                val body = smoothstep(0.14f, 0.88f, phase)
                 val drop = 1f - smoothstep(0.88f, 0.985f, phase)
                 val band = body * drop
-                val crest = smoothstep(0.60f, 0.885f, phase).let { it * it } * drop
+                val crest = smoothstep(0.58f, 0.89f, phase).let { it * it } * drop
 
                 val cloud = sampleFbm(gx * 0.85f + 7.3f, gz * 0.78f - t * 0.36f)
-                val mist = 0.46f + 0.54f * smoothstep(-0.35f, 0.55f, cloud)
-                val ridgeN = samplePerlin(gx * 1.45f + warpFbm * 0.75f + t * 0.16f, gz * 1.35f - t * 0.44f)
+                val mist = 0.44f + 0.56f * smoothstep(-0.35f, 0.55f, cloud)
+                val ridgeN = samplePerlin(gx * 1.45f + warpFbm * 0.85f + t * 0.16f, gz * 1.35f - t * 0.44f)
                 val caustic = (1f - abs(ridgeN)).coerceAtLeast(0f).let { it * it * it }
-                val nearBoost = exp(-max(0f, r - 1.6f) * 0.36f)
+                val nearBoost = exp(-max(0f, r - 1.6f) * 0.34f)
 
                 val frontEnv = 1f - smoothstep(frontR - 2.0f, frontR + 0.5f, rWarped)
                 val innerEnv = if (t > 1.9f) smoothstep(innerR - 1.1f, innerR + 1.5f, r) else 1f
-                val distFade = exp(-max(0f, r - 2.2f) * 0.105f)
-                val sideFade = 1f - smoothstep(sideEdge0, sideEdge1, abs(nx)) * 0.28f
+                val distFade = exp(-max(0f, r - 2.2f) * 0.10f)
+                val sideFade = 1f - smoothstep(sideEdge0, sideEdge1, abs(nx)) * 0.24f
 
-                val wisp = caustic * band * mist * (0.32f * nearBoost + 0.06f)
-                val bandAlpha = band * 0.33f * mist + crest * (0.34f + 0.16f * nearBoost) + wisp
-                val sheetGlow = 0.05f * (0.55f + 0.45f * mist)
+                val wisp = caustic * band * mist * (0.36f * nearBoost + 0.08f)
+                val bandAlpha = band * 0.34f * mist + crest * (0.38f + 0.18f * nearBoost) + wisp
+                val sheetGlow = 0.055f * (0.55f + 0.45f * mist)
                 val totalA = ((bandAlpha + sheetGlow) * maskGround * frontEnv * innerEnv * distFade * sideFade * globalAlpha)
-                    .coerceIn(0f, 0.86f)
+                    .coerceIn(0f, 0.90f)
 
-                val hi = (crest * (0.45f + 0.32f * nearBoost) + wisp * 1.05f).coerceIn(0f, 1f)
+                val hi = (crest * (0.48f + 0.34f * nearBoost) + wisp * 1.1f).coerceIn(0f, 1f)
                 val a = (totalA * 255f).toInt().coerceIn(0, 255)
-                val cr = (35f + hi * 150f).toInt().coerceIn(0, 255)
-                val cg = (192f + hi * 55f).toInt().coerceIn(0, 255)
+                val cr = (42f + hi * 168f).toInt().coerceIn(0, 255)
+                val cg = (200f + hi * 52f).toInt().coerceIn(0, 255)
                 val cb = 255
                 pixels[rowOff + px] = (a shl 24) or (cr shl 16) or (cg shl 8) or cb
             }
@@ -344,26 +490,23 @@ class DiscoverFx(private val dp: Float, private val medium: Typeface) {
         val age = now - popStartMs
         if (age < 0 || m.x < 0f || m.x > w || m.y < 0f || m.y > h) return
         val x = (age / 220f).coerceIn(0f, 1f) - 1f
-        val s = (1f + 2.70158f * x * x * x + 1.70158f * x * x).coerceAtLeast(0.05f) // snappy pop-in
+        val s = (1f + 2.70158f * x * x * x + 1.70158f * x * x).coerceAtLeast(0.05f)
         val r = 9f * dp * s
         val c = m.colour
         fill.color = Color.argb(52, Color.red(c), Color.green(c), Color.blue(c))
         canvas.drawCircle(m.x, m.y, r, fill)
-        stroke.color = Color.argb(240, Color.red(c), Color.green(c), Color.blue(c))
-        stroke.strokeWidth = 2.4f * dp
+        stroke.color = Color.argb(245, Color.red(c), Color.green(c), Color.blue(c))
+        stroke.strokeWidth = 2.6f * dp
         canvas.drawCircle(m.x, m.y, r, stroke)
-        // immediate wave-contact ripple ring when the wave touches the object
-        if (age < 360L) {
-            val hitT = age / 360f
-            stroke.color = Color.argb(((1f - hitT) * 210).toInt(), 90, 225, 255)
-            stroke.strokeWidth = (2.4f * (1f - hitT * 0.6f)) * dp
-            canvas.drawCircle(m.x, m.y, r + hitT * 20f * dp, stroke)
-        }
-        // slow pulse
+        // Harmonic organic pulse ring
         val pulse = (age % 1800L) / 1800f
-        stroke.color = Color.argb(((1f - pulse) * 120).toInt(), Color.red(c), Color.green(c), Color.blue(c))
-        stroke.strokeWidth = 1.4f * dp
-        canvas.drawCircle(m.x, m.y, r + pulse * 12f * dp, stroke)
+        buildDeformedLoop(
+            wavePath, m.x, m.y, r + pulse * 14f * dp,
+            age / 1000f, m.id * 0.7f, harmonicAmp = 0.08f, noiseAmp = 0.06f
+        )
+        glowStroke.color = Color.argb(((1f - pulse) * 140).toInt(), Color.red(c), Color.green(c), Color.blue(c))
+        glowStroke.strokeWidth = 1.6f * dp
+        canvas.drawPath(wavePath, glowStroke)
         if (s > 0.7f) {
             label.color = Color.argb(225, 255, 255, 255)
             label.textSize = 10.5f * dp

@@ -224,6 +224,131 @@ object PipelineVerification {
         println("BENCH Optimized: %.2f ms/frame (sink=%d)".format(dt2 / iters, sink2))
     }
 
+    private fun verifyCompanionBrain() {
+        CompanionBrain.resetMomentCooldowns()
+        // Presence greetings across absence, repeated opens, morning, and quiet mode
+        val longAbsence = CompanionBrain.presenceGreeting(
+            CompanionBrain.PresenceContext(
+                nowMs = 100_000_000_000L,
+                lastSessionMs = 100_000_000_000L - 30L * 3600_000L,
+                opensToday = 1,
+                hour = 10,
+                activeProject = "IRIS voice"
+            )
+        )
+        check(longAbsence != null && longAbsence.contains("welcome back", ignoreCase = true) && longAbsence.contains("IRIS voice"))
+
+        val quickReturn = CompanionBrain.presenceGreeting(
+            CompanionBrain.PresenceContext(
+                nowMs = 100_000_000_000L,
+                lastSessionMs = 100_000_000_000L - 5L * 60_000L,
+                opensToday = 3,
+                hour = 14
+            )
+        )
+        check(quickReturn != null && (quickReturn.contains("Back again") || quickReturn.contains("again") || quickReturn.contains("Still here")))
+
+        check(
+            CompanionBrain.presenceGreeting(
+                CompanionBrain.PresenceContext(10_000L, 0L, 1, 9, mode = CompanionBrain.CompanionMode.QUIET)
+            ) == null
+        ) { "Quiet mode must suppress launch greeting" }
+
+        // Emotional intelligence & signature companion replies
+        check(CompanionBrain.detectEmotion("I can't get this to work") == CompanionBrain.EmotionalTone.FRUSTRATED)
+        check(CompanionBrain.detectEmotion("I finally fixed it!") == CompanionBrain.EmotionalTone.ACCOMPLISHED)
+        check(CompanionBrain.detectEmotion("Should I rewrite everything?") == CompanionBrain.EmotionalTone.ADVICE_SEEKING)
+        check(CompanionBrain.toneDirective(CompanionBrain.EmotionalTone.ADVICE_SEEKING, CompanionBrain.CompanionMode.COMPANION).contains("respectfully disagree"))
+
+        val workReply = CompanionBrain.directCompanionReply(
+            "I don't know what to work on today",
+            activeProject = "IRIS",
+            unfinishedGoal = "finish the voice integration",
+            recentStruggle = null,
+            recentTopics = emptyList()
+        )
+        check(workReply != null && workReply.contains("finish the voice integration"))
+
+        val fixedReply = CompanionBrain.directCompanionReply(
+            "I finally fixed it!",
+            activeProject = null,
+            unfinishedGoal = null,
+            recentStruggle = "audio buffer",
+            recentTopics = emptyList()
+        )
+        check(fixedReply != null && fixedReply.contains("audio buffer"))
+
+        // Mode switching
+        check(CompanionBrain.parseModeSwitch("switch to focus mode") == CompanionBrain.CompanionMode.FOCUS)
+        check(CompanionBrain.parseModeSwitch("quiet mode") == CompanionBrain.CompanionMode.QUIET)
+
+        // Iri Moments & strict privacy/focus guards
+        check(
+            CompanionBrain.maybeIriMoment(
+                mode = CompanionBrain.CompanionMode.FOCUS,
+                proactiveEnabled = true,
+                quietHoursEnabled = false,
+                hour = 14,
+                cameraActive = true,
+                isBusy = false,
+                visibleObjects = listOf("book"),
+                lookingFor = null,
+                nowMs = 100_000L
+            ) == null
+        ) { "Focus mode must suppress proactive Iri Moments" }
+
+        check(
+            CompanionBrain.maybeIriMoment(
+                mode = CompanionBrain.CompanionMode.COMPANION,
+                proactiveEnabled = true,
+                quietHoursEnabled = false,
+                hour = 14,
+                cameraActive = false,
+                isBusy = false,
+                visibleObjects = listOf("book"),
+                lookingFor = null,
+                nowMs = 100_000L
+            ) == null
+        ) { "Inactive camera must never produce visual moments" }
+
+        val bookMoment = CompanionBrain.maybeIriMoment(
+            mode = CompanionBrain.CompanionMode.COMPANION,
+            proactiveEnabled = true,
+            quietHoursEnabled = true,
+            hour = 14,
+            cameraActive = true,
+            isBusy = false,
+            visibleObjects = listOf("book"),
+            lookingFor = null,
+            nowMs = 100_000L
+        )
+        check(bookMoment != null && bookMoment.contains("book", ignoreCase = true))
+
+        val foundItemMoment = CompanionBrain.maybeIriMoment(
+            mode = CompanionBrain.CompanionMode.COMPANION,
+            proactiveEnabled = true,
+            quietHoursEnabled = false,
+            hour = 14,
+            cameraActive = true,
+            isBusy = false,
+            visibleObjects = listOf("laptop", "headphones"),
+            lookingFor = "headphones",
+            nowMs = 120_000L
+        )
+        check(foundItemMoment != null && foundItemMoment.contains("headphones", ignoreCase = true))
+
+        // World change comparison
+        val diff = CompanionBrain.describeWorldChange(listOf("laptop", "notebook"), listOf("laptop", "cup"))
+        check(diff.contains("notebook") && diff.contains("cup"))
+
+        // Perlin + harmonic wave radius deformation
+        val r0 = DiscoverFx.harmonicPerlinRadius(100f, 0f, 0.5f, 0.25f)
+        val r1 = DiscoverFx.harmonicPerlinRadius(100f, 1.2f, 0.5f, -0.25f)
+        check(r0 > 35f && r1 > 35f && r0 != r1) { "Harmonic + Perlin deformation should modulate radius" }
+
+        println("PASS [CompanionBrain & DiscoverFx]: presence, EQ, modes, Iri Moments, world diff, and harmonic wave math verified")
+    }
+
     @JvmStatic
     fun main(args: Array<String>) {
         verifyCase("640x480_nv21", 640, 480, 0, 0, 2)
@@ -235,6 +360,7 @@ object PipelineVerification {
         verifySwipeDetector()
         verifyDistanceParser()
         verifyAppKnowledge()
+        verifyCompanionBrain()
         runBenchmark()
     }
 }

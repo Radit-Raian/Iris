@@ -109,9 +109,16 @@ class AiClient(private val context: Context) {
     } catch (_: Exception) { null }
 }
 
-/** Short, in-memory rolling conversation shared across all backend providers. */
+/** Short rolling conversation persisted across restarts and shared across backend providers. */
 class IriConversation(private val maxMessages: Int = 12) {
     private val messages = mutableListOf<AiMessage>()
+
+    @Synchronized
+    fun seed(initial: List<AiMessage>) {
+        if (messages.isNotEmpty() || initial.isEmpty()) return
+        messages.addAll(initial)
+        trim()
+    }
 
     @Synchronized
     fun begin(userText: String): List<AiMessage> {

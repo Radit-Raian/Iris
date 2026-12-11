@@ -38,6 +38,7 @@ import com.google.mediapipe.tasks.vision.objectdetector.ObjectDetector
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Calendar
 import java.util.concurrent.Executors
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
@@ -105,6 +106,7 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
     private lateinit var store: CardStore
     private lateinit var memory: InteractionMemory
     @Volatile private var seen = listOf<String>()
+    @Volatile private var lastSceneObserveMs = 0L
     @Volatile private var cameraReadyAnnounced = false
     private var connectivityManager: ConnectivityManager? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
@@ -243,6 +245,8 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
         setContentView(root)
         store = CardStore(this)
         memory = InteractionMemory(this)
+        conversation.seed(memory.recentConversationTurns())
+        val sessionSnapshot = memory.touchSession()
         AppCheckRuntime.initialize(this)
         aiClient = AiClient(this)
         iri = Iri(this, face, { hud.note(it); hideNoteLater(maxOf(9000L, it.length * 70L + 5000L)) }, { heard(it) }) {
@@ -370,9 +374,21 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
         registerConnectivityMonitor()
 
         if (savedInstanceState == null) {
-            val hello = Welcome.greeting(store.all().size)
-            iri.say(hello)
-            Welcome.show(this, root, hello) {
+            val cal = Calendar.getInstance()
+            val presence = CompanionBrain.PresenceContext(
+                nowMs = System.currentTimeMillis(),
+                lastSessionMs = sessionSnapshot.lastSessionMs,
+                opensToday = sessionSnapshot.opensToday,
+                hour = cal.get(Calendar.HOUR_OF_DAY),
+                activeProject = memory.activeProject(),
+                unfinishedGoal = memory.unfinishedGoal(),
+                savedCount = store.all().size,
+                mode = memory.companionMode
+            )
+            val presenceLine = CompanionBrain.presenceGreeting(presence)
+            val displayHello = presenceLine ?: Welcome.greeting(store.all().size)
+            if (presenceLine != null) iri.say(presenceLine)
+            Welcome.show(this, root, displayHello) {
                 face.visibility = View.VISIBLE
                 pendingLaunchIntro = true
                 if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
@@ -451,11 +467,20 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
             NavTab.SETTINGS -> {
                 val restoreTab = if (nearbyExploreActive) NavTab.EXPLORE else (tabBeforeOverlay ?: NavTab.HOME)
                 SettingsPanel.show(
-                    this, aiClient,
+                    this, aiClient, memory,
                     onVoice = {
                         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
                             iri.startVoiceControl()
                         } else askMic.launch(Manifest.permission.RECORD_AUDIO)
+                    },
+                    onModeSelected = { selectedMode ->
+                        if (selectedMode == CompanionBrain.CompanionMode.QUIET) {
+                            iri.stopVoiceControl()
+                            iri.noteQuietly(CompanionBrain.modeDescription(selectedMode))
+                        } else {
+                            iri.noteQuietly(CompanionBrain.modeDescription(selectedMode))
+                        }
+                        hideNoteLater()
                     },
                     onClearMemory = {
                         memory.clear()
@@ -779,7 +804,12 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
         pendingLaunchIntro = false
         cameraReadyAnnounced = false
         face.visibility = View.VISIBLE
-        iri.sayAndListen(launchIntroText)
+        if (memory.companionMode == CompanionBrain.CompanionMode.QUIET) {
+            iri.noteQuietly("Quiet mode is active. Tap me anytime you want to talk.")
+            hideNoteLater()
+        } else {
+            iri.sayAndListen(launchIntroText)
+        }
     }
 
     override fun onPause() {
@@ -1077,12 +1107,46 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
             }
         }
 
-        // Keep the assistant's current visual context without talking over the launch intro.
-        if (cameraReadyAnnounced && !handSeen) {
-            val primary = boxes.filter { !it.inferred && it.name != "person" && it.score >= 0.42f }
-                .maxByOrNull { it.score }
+        // Keep the assistant's current visual context and gently trigger non-intrusive Iri Moments.
+        if (cameraReadyAnnounced && !handSeen && !discovering && !memoriesActive) {
+            val confident = boxes.filter { !it.inferred && it.name != "person" && it.score >= 0.42f }
+            val primary = confident.maxByOrNull { it.score }
             if (primary != null) {
                 assistant.onObjectDetected(primary.name, SystemClock.uptimeMillis(), mode == Mode.EXPLORE)
+            }
+            val nowMs = System.currentTimeMillis()
+            val visibleNames = confident.map { it.name }.distinct()
+            if (visibleNames.isNotEmpty() && nowMs - lastSceneObserveMs >= 3000L) {
+                lastSceneObserveMs = nowMs
+                storage.execute {
+                    if (!destroyed) memory.observeScene(visibleNames, nowMs)
+                }
+            }
+            if (visibleNames.isNotEmpty() && !iri.isBusy && pins.isEmpty() && !nearbyExploreActive) {
+                val lookingFor = memory.getLookingFor()
+                val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+                val moment = CompanionBrain.maybeIriMoment(
+                    mode = memory.companionMode,
+                    proactiveEnabled = memory.proactiveEnabled,
+                    quietHoursEnabled = memory.quietHoursEnabled,
+                    hour = hour,
+                    cameraActive = running && tracking,
+                    isBusy = iri.isBusy,
+                    visibleObjects = visibleNames,
+                    lookingFor = lookingFor,
+                    nowMs = SystemClock.uptimeMillis()
+                )
+                if (moment != null) {
+                    if (lookingFor != null && visibleNames.any { it.contains(lookingFor, true) || lookingFor.contains(it, true) }) {
+                        memory.setLookingFor(null)
+                    }
+                    runOnUiThread {
+                        if (!destroyed && !iri.isBusy) {
+                            iri.say(moment)
+                            hideNoteLater()
+                        }
+                    }
+                }
             }
         }
     }
@@ -1134,9 +1198,13 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
                 p.body = generated.text
                 learnReply(name, generated)
                 conversation.finish(generated.text)
+                memory.saveConversationTurn("user", prompt)
+                memory.saveConversationTurn("assistant", generated.text)
             } else if (online != null) {
                 p.body = "${online.second}\n${online.first}"
                 conversation.finish(online.second)
+                memory.saveConversationTurn("user", prompt)
+                memory.saveConversationTurn("assistant", online.second)
             } else {
                 val learned = memory.recallLearned(name)
                 if (learned != null) p.body = learned
@@ -1146,6 +1214,8 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
                     }
                 }
                 conversation.finish(learned ?: body)
+                memory.saveConversationTurn("user", prompt)
+                memory.saveConversationTurn("assistant", learned ?: body)
             }
             val wait = 1200L - (SystemClock.uptimeMillis() - started)
             if (wait > 0) Thread.sleep(wait)
@@ -1361,6 +1431,8 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
                 else -> "I couldn't find more about ${from.obj} and $topic yet."
             }
             conversation.finish(explanation)
+            memory.saveConversationTurn("user", prompt)
+            memory.saveConversationTurn("assistant", explanation)
             followUp = from
             if (!destroyed) runOnUiThread {
                 if (!destroyed) iri.ask(explanation + " Anything else you'd like to know?")
@@ -1572,8 +1644,46 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
             iri.say("Okay, I'll stop listening. Tap me when you need me.")
             return
         }
+        memory.autoCaptureFromUtterance(said)
+        CompanionBrain.parseModeSwitch(q)?.let { newMode ->
+            memory.companionMode = newMode
+            val desc = CompanionBrain.modeDescription(newMode)
+            if (newMode == CompanionBrain.CompanionMode.QUIET) {
+                iri.stopVoiceControl()
+                iri.noteQuietly(desc)
+            } else {
+                iri.say(desc)
+            }
+            hideNoteLater()
+            return
+        }
+        Regex("^(?:where did i leave|where is|where's|have you seen|find my)\\s+(?:my\\s+|the\\s+)?(.+)$")
+            .find(q.trimEnd('.', '!', '?'))?.groupValues?.get(1)?.trim()?.let { item ->
+                if (!Regex("\\b(nearby|nearest|closest|restaurant|cafe|coffee|park|pharmacy|hotel|museum|card|cards|memory|memories|photo|photos|picture|pictures)\\b").containsMatchIn(item)) {
+                    iri.say(memory.whereIs(item, seen))
+                    return
+                }
+            }
+        if (Regex("\\b(what changed|what's different|whats different|anything changed)\\b").containsMatchIn(q)) {
+            iri.say(memory.whatChanged(seen))
+            return
+        }
         memory.handle(q)?.let { iri.say(it); return }
         memory.recordQuestion(q)
+        CompanionBrain.directCompanionReply(
+            utterance = q,
+            activeProject = memory.activeProject(),
+            unfinishedGoal = memory.unfinishedGoal(),
+            recentStruggle = memory.recentStruggle(),
+            recentTopics = memory.recentTopics()
+        )?.let { direct ->
+            conversation.begin(said)
+            conversation.finish(direct)
+            memory.saveConversationTurn("user", said)
+            memory.saveConversationTurn("assistant", direct)
+            iri.say(direct)
+            return
+        }
         if (Regex("\\b(look (?:closely )?at (?:this|that)(?: object| thing| item)?|analyze this (?:image|photo|picture)|what is in this (?:image|photo|picture)|describe this (?:image|photo|picture)|identify (?:this|that|the) (?:object|thing|item)|what (?:is|'s) (?:this|that)(?: object| thing| item)?|what am i looking at(?: with ai)?|use gemini to identify)\\b")
                 .containsMatchIn(q)) {
             requestImageAnalysis(q)
@@ -1866,10 +1976,15 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
             mode == Mode.TEXT -> "Text"
             else -> "Home (camera)"
         }
-        parts += "Current mode: $activeDest."
+        parts += "Current screen: $activeDest."
+        parts += "Companion mode: ${memory.companionMode.label}."
+        val toneHint = CompanionBrain.toneDirective(CompanionBrain.detectEmotion(query), memory.companionMode)
+        if (toneHint.isNotBlank()) parts += "Tone: $toneHint"
         if (interests.isNotEmpty()) parts += "Selected topics: ${interests.joinToString(", ")}."
         val visibleObjects = seen.filter { it != "person" }.distinct()
         if (visibleObjects.isNotEmpty()) parts += "Objects in camera view: ${visibleObjects.take(5).joinToString(", ")}."
+        val worldMem = memory.worldMemorySummary()
+        if (worldMem.isNotBlank()) parts += worldMem
         if (query.isNotBlank()) {
             AppKnowledge.answer(query)?.let { parts += "IRIS reference: ${it.take(360)}" }
         }
@@ -1962,6 +2077,8 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
                 pendingPlaceSuggestion = inferPlaceCategoryFromReply(question, generated.text)
             }
             conversation.finish(reply)
+            memory.saveConversationTurn("user", question)
+            memory.saveConversationTurn("assistant", reply)
             if (!destroyed) runOnUiThread { if (!destroyed) iri.say(lead + reply) }
         }
     }
@@ -1994,6 +2111,8 @@ class MainActivity : ComponentActivity(), GLSurfaceView.Renderer {
                     val reply = result?.text ?: Knowledge.facts[selected.name]?.text
                         ?: "I couldn't reach image analysis just now. I haven't changed your card."
                     conversation.finish(reply)
+                    memory.saveConversationTurn("user", userText)
+                    memory.saveConversationTurn("assistant", reply)
                     if (!destroyed) runOnUiThread { if (!destroyed) iri.say(reply) }
                 }
             }

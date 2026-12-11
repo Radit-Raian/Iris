@@ -149,7 +149,7 @@ class OverlayView(context: Context) : View(context) {
         val changed = status != info || boxes !== newBoxes || cards !== newCards ||
             tiles !== newTiles || dismissing.isNotEmpty() || note != null ||
             boxes.isNotEmpty() || cards.isNotEmpty() || newTiles.isNotEmpty() ||
-            locationMarkers != newLocations || nearbyChanged ||
+            locationMarkers != newLocations || nearbyChanged || fx.hasObjectWaves ||
             abs(nearbyTarget - nearbyScroll) > 0.002f || nearbyDragging
         boxes = newBoxes
         cards = newCards
@@ -709,6 +709,7 @@ class OverlayView(context: Context) : View(context) {
                 drawExploreGlobe(canvas, exploreGlobeX, exploreGlobeY, globeAlpha)
         }
         if (inDiscover) fx.draw(canvas, width, height, now)
+        else if (mode == Mode.VISION && !inExplore && !intro.active) fx.drawObjectWaves(canvas, width, height, now)
         // The focused card is drawn last so it sits on top
         cards.sortedBy { it.id == focusedId }.forEach { drawCard(canvas, it, registerHit = true) }
 
@@ -753,7 +754,7 @@ class OverlayView(context: Context) : View(context) {
         if (latest == null && intro.active) note?.let { drawNote(canvas, it, tSec) }
         drawBar(canvas)
 
-        if (dismissing.isNotEmpty() || note != null || latest != null || (inDiscover && fx.active) ||
+        if (dismissing.isNotEmpty() || note != null || latest != null || fx.hasObjectWaves || (inDiscover && fx.active) ||
             (inExplore && exploreTransitionAt != 0L && now - exploreTransitionAt < 850L) ||
             (inExplore && nearbyCards.isNotEmpty() && showNearbyCarousel && (abs(nearbyTarget - nearbyScroll) > 0.002f || nearbyDragging))) {
             postInvalidateOnAnimation()
